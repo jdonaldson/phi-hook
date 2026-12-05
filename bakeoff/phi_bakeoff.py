@@ -20,8 +20,8 @@ from faker import Faker
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
-sys.path.insert(0, ROOT)
-from phi_guard.scanner import Scanner  # noqa: E402
+sys.path.insert(0, os.path.join(ROOT, "py"))
+from phi_ref.scanner import Scanner  # noqa: E402
 
 SC = Scanner({})  # no org config
 

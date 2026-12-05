@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fairness check the other way: phi-gate's formats (claims/billing/interop) through phi_guard. Synthetic samples,
+"""Fairness check the other way: phi-gate's formats (claims/billing/interop) through phi-hook. Synthetic samples,
 written here in the shapes phi-gate's README lists. Also runs phi-gate on them if its src dir is given.
 
     python3 -I bench/phi_gate_formats_probe.py [/path/to/phi-gate/src]
@@ -9,8 +9,8 @@ import sys
 import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, ROOT)
-from phi_guard.scanner import Scanner  # noqa: E402
+sys.path.insert(0, os.path.join(ROOT, "py"))
+from phi_ref.scanner import Scanner  # noqa: E402
 
 SAMPLES = {
     "X12 835/837 NM1*QC + DMG": "ISA*00*~NM1*QC*1*DOE*JANE****MI*W123456789~DMG*D8*19600102*F~CLP*CLM1*1*100*80~",
@@ -32,7 +32,7 @@ def main():
         from phi_gate import config, scanner as pgs
         cfg = config.load(tempfile.mkdtemp())
         pg = lambda t: pgs.scan_text(t, cfg).decision  # noqa: E731
-    print(f"{'sample':30} {'phi_guard medium':18} {'phi-gate':10}")
+    print(f"{'sample':30} {'phi-hook ref medium':18} {'phi-gate':10}")
     for name, text in SAMPLES.items():
         hits = sc.scan_text(text, "medium")
         ours = ",".join(sorted(hits)) if hits else "MISS"

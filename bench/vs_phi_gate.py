@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run obutuz/phi-gate's scanner on OUR bake-off blocks and speed corpora, next to phi_guard. Synthetic data only.
+"""Run obutuz/phi-gate's scanner on OUR bake-off blocks and speed corpora, next to phi-hook. Synthetic data only.
 
     <venv with faker>/python -I bench/vs_phi_gate.py /path/to/phi-gate/src
 
@@ -17,13 +17,13 @@ import tempfile
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, ROOT)
+sys.path.insert(0, os.path.join(ROOT, "py"))
 sys.path.insert(0, os.path.join(ROOT, "bakeoff"))
 sys.path.insert(0, os.path.join(ROOT, "bench"))
 sys.path.append(os.path.abspath(sys.argv[1]))  # phi-gate src, appended so it cannot shadow anything of ours
 
 import phi_bakeoff as BK  # noqa: E402  (seeds its RNGs at import, like the bake-off run)
-from phi_guard.scanner import Scanner  # noqa: E402
+from phi_ref.scanner import Scanner  # noqa: E402
 from phi_gate import config as pg_config, scanner as pg_scanner  # noqa: E402
 from speed_bench import CORPORA  # noqa: E402
 
@@ -47,7 +47,7 @@ def main():
     N = BK.N
     data = [(k, 1, g()) for k, g in BK.POS.items() for _ in range(N)] + \
            [(k, 0, g()) for k, g in BK.NEG.items() for _ in range(N)]
-    systems = {"phi_guard medium": ours, "phi-gate block": pg_block, "phi-gate warn+block": pg_warn}
+    systems = {"phi-hook ref medium": ours, "phi-gate block": pg_block, "phi-gate warn+block": pg_warn}
     res = {}
     for name, fn in systems.items():
         flags, lat = [], []
@@ -78,12 +78,12 @@ def main():
     for cname, gen in CORPORA.items():
         text = gen(random.Random(7), 10_000_000)
         row = []
-        for n, fn in [("phi_guard", lambda t: SC.scan_text(t, "medium")),
+        for n, fn in [("phi-hook ref", lambda t: SC.scan_text(t, "medium")),
                       ("phi-gate", lambda t: pg_scanner.scan_text(t, CFG))]:
             best, out = 9e9, None
             for _ in range(2):
                 t0 = time.perf_counter(); out = fn(text); best = min(best, time.perf_counter() - t0)
-            verdict = (("hit" if out else "clean") if n == "phi_guard" else out.decision)
+            verdict = (("hit" if out else "clean") if n == "phi-hook ref" else out.decision)
             row.append(f"{n} {best:6.2f} s ({10 / best:5.1f} MB/s, {verdict})")
         print(f"  {cname:11} " + "   ".join(row), flush=True)
 

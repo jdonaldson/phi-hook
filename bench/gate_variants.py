@@ -7,9 +7,9 @@ import sys
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, ROOT)
+sys.path.insert(0, os.path.join(ROOT, "py"))
 sys.path.insert(0, os.path.join(ROOT, "bench"))
-from phi_guard import scanner as S  # noqa: E402
+from phi_ref import scanner as S  # noqa: E402
 from speed_bench import clean_csv, prose  # noqa: E402
 
 text = clean_csv(random.Random(7), 10_000_000)

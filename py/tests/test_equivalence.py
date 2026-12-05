@@ -19,7 +19,7 @@ except ImportError:  # older Pythons
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
-from phi_guard import scanner as S  # noqa: E402
+from phi_ref import scanner as S  # noqa: E402
 
 BREAKS = ["\n", "\r\n", "\r", "\v", "\f", "\x1c", "\x1d", "\x1e", "\x85", " ", " "]
 SPECIAL = {"i": ["İ", "ı"], "s": ["ſ"], "k": ["K"]}

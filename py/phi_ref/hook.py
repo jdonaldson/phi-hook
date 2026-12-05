@@ -9,15 +9,15 @@ Chosen from the hook input's `hook_event_name`:
                       (Read's PostToolUse output shape isn't documented, and a shape mismatch falls back to the
                       original output, so Read is gated before, not after.)
 Fails CLOSED: if the scan errors, Bash output is withheld and the Read is denied.
-Threshold: PHI_GUARD_MIN_SEVERITY (default "medium"). Org markers: see phi_guard.scanner.load_config.
+Threshold: PHI_HOOK_MIN_SEVERITY (default "medium"). Org markers: see phi_ref.scanner.load_config.
 Files inside this package are exempt for Read (they contain the rules).
 
 settings.json:
   "hooks": {
-    "PostToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "python3 -I -m phi_guard.hook"}]}],
-    "PreToolUse":  [{"matcher": "Read", "hooks": [{"type": "command", "command": "python3 -I -m phi_guard.hook"}]}]
+    "PostToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "python3 -I -m phi_ref.hook"}]}],
+    "PreToolUse":  [{"matcher": "Read", "hooks": [{"type": "command", "command": "python3 -I -m phi_ref.hook"}]}]
   }
-(`-m` needs phi_guard importable: pip install it, or use the absolute path to hook.py instead.)
+(`-m` needs phi-hook importable: pip install it, or use the absolute path to hook.py instead.)
 """
 from __future__ import annotations
 
@@ -29,7 +29,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 if os.path.dirname(HERE) not in sys.path:
     sys.path.insert(0, os.path.dirname(HERE))
 
-MIN_SEV = os.environ.get("PHI_GUARD_MIN_SEVERITY", "medium")
+MIN_SEV = os.environ.get("PHI_HOOK_MIN_SEVERITY", "medium")
 MAX_BYTES = 50_000_000  # a Read target larger than this is denied unscanned (fail closed)
 STOP_AFTER = 20  # enough matching lines to explain a withhold; the rest of a PHI-dense output isn't scanned
 
@@ -52,21 +52,21 @@ def post_bash(inp: dict) -> int:
     else:  # failed call: error text as a string
         text, shape = (resp if isinstance(resp, str) else ""), None
     try:
-        from phi_guard import scanner
+        from phi_ref import scanner
         hits = scanner.scan_text(text, MIN_SEV, stop_after=STOP_AFTER)
         reason = _summary(hits) if hits else ""
     except Exception as e:  # noqa: BLE001  fail closed
-        hits, reason = True, f"phi_guard error ({type(e).__name__}); output withheld (fail closed)"
+        hits, reason = True, f"phi-hook error ({type(e).__name__}); output withheld (fail closed)"
     if not hits:
         return 0
-    msg = (f"[phi_guard withheld this command's output: possible PHI. {reason}. Matched text is not shown. "
+    msg = (f"[phi-hook withheld this command's output: possible PHI. {reason}. Matched text is not shown. "
            f"Re-run with aggregates only (counts, column names), or ask the user.]")
     if shape is None:
         _emit({"hookSpecificOutput": {"hookEventName": "PostToolUse", "updatedToolOutput": msg, "additionalContext": msg}})
         return 0
     _emit({"hookSpecificOutput": {
         "hookEventName": "PostToolUse",
-        "additionalContext": "phi_guard replaced the Bash output (possible PHI). Do not try to recover the values.",
+        "additionalContext": "phi-hook replaced the Bash output (possible PHI). Do not try to recover the values.",
         "updatedToolOutput": {"stdout": msg, "stderr": "", "interrupted": bool(shape.get("interrupted", False)), "isImage": False},
     }})
     return 0
@@ -87,16 +87,16 @@ def pre_read(inp: dict) -> int:
                 raw = f.read()
             if b"\x00" in raw[:8192]:
                 return 0  # binary (image, PDF, parquet): label text rules don't apply
-            from phi_guard import scanner
+            from phi_ref import scanner
             hits = scanner.scan_text(raw.decode("utf-8", errors="replace"), MIN_SEV, stop_after=STOP_AFTER)
             reason = _summary(hits) if hits else ""
     except Exception as e:  # noqa: BLE001  fail closed
-        hits, reason = True, f"phi_guard error ({type(e).__name__}); read denied (fail closed)"
+        hits, reason = True, f"phi-hook error ({type(e).__name__}); read denied (fail closed)"
     if not hits:
         return 0
     _emit({"hookSpecificOutput": {
         "hookEventName": "PreToolUse", "permissionDecision": "deny",
-        "permissionDecisionReason": f"phi_guard: possible PHI in this file, read blocked. {reason}. "
+        "permissionDecisionReason": f"phi-hook: possible PHI in this file, read blocked. {reason}. "
                                     f"Use counts / column names only, or ask the user.",
     }})
     return 0

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Speed benchmark for phi_guard.scanner on synthetic corpora. Synthetic data only.
+"""Speed benchmark for phi_ref.scanner on synthetic corpora. Synthetic data only.
 
     python3 bench/speed_bench.py [--mb 1,10,50] [--severity medium]
 
@@ -20,8 +20,8 @@ import time
 import json
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, ROOT)
-from phi_guard.scanner import Scanner  # noqa: E402
+sys.path.insert(0, os.path.join(ROOT, "py"))
+from phi_ref.scanner import Scanner  # noqa: E402
 
 VENDORS = ["Acme Surgical", "Northwind Medical", "Contoso Devices", "Globex Ortho", "Initech Supply", "Umbrella Bio"]
 ITEMS = ["SUTURE 3-0 VICRYL", "GLOVE NITRILE LG", "SCREW CORTICAL 3.5MM", "CATHETER FOLEY 16FR", "STAPLER SKIN 35W",
@@ -111,8 +111,8 @@ def main():
                 payload = json.dumps({"hook_event_name": "PostToolUse", "tool_name": "Bash",
                                       "tool_input": {"command": "cat x"},
                                       "tool_response": {"stdout": text, "stderr": "", "interrupted": False, "isImage": False}})
-                env = dict(os.environ, PHI_GUARD_CONFIG="/nonexistent", PHI_GUARD_MIN_SEVERITY=a.severity)
-                h, _ = best_of(lambda: subprocess.run([sys.executable, "-I", os.path.join(ROOT, "phi_guard", "hook.py")], input=payload,
+                env = dict(os.environ, PHI_HOOK_CONFIG="/nonexistent", PHI_HOOK_MIN_SEVERITY=a.severity)
+                h, _ = best_of(lambda: subprocess.run([sys.executable, "-I", os.path.join(ROOT, "phi_ref", "hook.py")], input=payload,
                                                       capture_output=True, text=True, cwd=ROOT, env=env), k=2)
                 print(f"{'  hook e2e':11} {'':4} {'':9} {'':7} {h:7.3f} {size / h:7.1f}", flush=True)
 

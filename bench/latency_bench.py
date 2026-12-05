@@ -8,8 +8,8 @@ import sys
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-HOOK = os.path.join(ROOT, "phi_guard", "hook.py")
-ENV = dict(os.environ, PHI_GUARD_CONFIG="/nonexistent")
+HOOK = os.path.join(ROOT, "phi_ref", "hook.py")
+ENV = dict(os.environ, PHI_HOOK_CONFIG="/nonexistent")
 
 
 def run(cmd, inp="", n=15):
@@ -33,11 +33,11 @@ rows = [
     ("python3 -I -c pass", [py, "-I", "-c", "pass"], ""),
     ("python3 -I -S -c pass", [py, "-I", "-S", "-c", "pass"], ""),
     ("import re only", [py, "-I", "-c", "import re"], ""),
-    ("import scanner", [py, "-I", "-c", f"import sys; sys.path.insert(0,{ROOT!r}); import phi_guard.scanner"], ""),
+    ("import scanner", [py, "-I", "-c", f"import sys; sys.path.insert(0,{ROOT!r}); import phi_ref.scanner"], ""),
     ("scanner + compile medium gate", [py, "-I", "-c", f"import sys; sys.path.insert(0,{ROOT!r}); "
-                                       "from phi_guard import scanner as S; S.Scanner({{}}).gate('medium')"], ""),
+                                       "from phi_ref import scanner as S; S.Scanner({{}}).gate('medium')"], ""),
     ("scanner + compile all rules", [py, "-I", "-c", f"import sys; sys.path.insert(0,{ROOT!r}); "
-                                     "from phi_guard import scanner as S; S.Scanner({{}}).rules()"], ""),
+                                     "from phi_ref import scanner as S; S.Scanner({{}}).rules()"], ""),
     ("hook, small clean output", [py, "-I", HOOK], payload(small_clean)),
     ("hook -S, small clean output", [py, "-I", "-S", HOOK], payload(small_clean)),
     ("hook, small PHI output", [py, "-I", HOOK], payload(small_phi)),

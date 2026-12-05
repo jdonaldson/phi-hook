@@ -6,9 +6,9 @@ import sys
 from contextlib import redirect_stdout
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, ROOT)
-sys.path.insert(0, os.path.join(ROOT, "tests"))
-from phi_guard import scanner as S  # noqa: E402
+sys.path.insert(0, os.path.join(ROOT, "py"))
+sys.path.insert(0, os.path.join(ROOT, "py", "tests"))
+from phi_ref import scanner as S  # noqa: E402
 import test_equivalence as T  # noqa: E402
 
 orig = (S.LABEL_KEYWORDS, S.AGE_KEYWORDS, S.SSN_CORE, dict(S._FOLD_SPECIAL), S.LOW_CORES)

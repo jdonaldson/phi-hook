@@ -5,7 +5,7 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
-from phi_guard.scanner import Scanner  # noqa: E402
+from phi_ref.scanner import Scanner  # noqa: E402
 
 SC = Scanner({})  # no org config
 SC_ORG = Scanner({"markers": [r"AcmeClinicalExtract_\w+"]})
@@ -76,9 +76,9 @@ def test_line_numbers_and_counts():
 def test_cli_never_prints_values():
     vals = ["00412377", "A1234567", "99887766", "03/14/1961", "123-45-6789", "E55512", "1EG4TE5MK73"]
     body = "\n".join(SHOULD_HIT_HIGH)
-    env = dict(os.environ, PHI_GUARD_CONFIG="/nonexistent")
+    env = dict(os.environ, PHI_HOOK_CONFIG="/nonexistent")
     for args in ([], ["--json"]):
-        p = subprocess.run([sys.executable, "-I", "-m", "phi_guard.scanner", *args, "-"], input=body, capture_output=True,
+        p = subprocess.run([sys.executable, "-I", "-m", "phi_ref.scanner", *args, "-"], input=body, capture_output=True,
                            text=True, cwd=ROOT, env=env)
         assert p.returncode == 1, p.stderr
         for v in vals:

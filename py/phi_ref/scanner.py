@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""phi_guard.scanner: flag obvious PHI text patterns. Rule-based, stdlib only.
+"""phi_ref.scanner: flag obvious PHI text patterns. Rule-based, stdlib only.
 
 Reports WHICH rules hit, HOW MANY times and on WHICH line numbers. It never prints the matched text or the line:
 a masked excerpt still leaks. Exit 0 = clean, 1 = hit, 2 = error.
 
-    python3 -m phi_guard.scanner FILE [FILE ...]
-    some_command | python3 -m phi_guard.scanner -
-    python3 -m phi_guard.scanner --json --min-severity high FILE
+    python3 -m phi_ref.scanner FILE [FILE ...]
+    some_command | python3 -m phi_ref.scanner -
+    python3 -m phi_ref.scanner --json --min-severity high FILE
 
 Severity:
   high    a PHI label WITH a value next to it (MRN: 12345), an SSN shape, an org-configured file/table marker
@@ -87,13 +87,13 @@ def _fold(text: str) -> str:
 def load_config(path: str | None = None) -> dict:
     """Org-specific settings, kept OUT of this repo: extra file/table markers, extra labels.
 
-    Looked up in order: explicit path, $PHI_GUARD_CONFIG, $CLAUDE_PROJECT_DIR/.phi-guard.toml, ~/.config/phi-guard/config.toml.
+    Looked up in order: explicit path, $PHI_HOOK_CONFIG, $CLAUDE_PROJECT_DIR/.phi-hook.toml, ~/.config/phi-hook/config.toml.
       markers = ["SomeClinicalExtract_\\\\w+", "tmp_case_history"]   # regexes, case-insensitive, severity high
       labels  = { account = "account[_ ]?(?:number|no)" }         # extra label families (regex fragments)
     """
-    cands = [path, os.environ.get("PHI_GUARD_CONFIG"),
-             os.path.join(os.environ["CLAUDE_PROJECT_DIR"], ".phi-guard.toml") if os.environ.get("CLAUDE_PROJECT_DIR") else None,
-             os.path.expanduser("~/.config/phi-guard/config.toml")]
+    cands = [path, os.environ.get("PHI_HOOK_CONFIG"),
+             os.path.join(os.environ["CLAUDE_PROJECT_DIR"], ".phi-hook.toml") if os.environ.get("CLAUDE_PROJECT_DIR") else None,
+             os.path.expanduser("~/.config/phi-hook/config.toml")]
     for c in cands:
         if c and os.path.isfile(c):
             import tomllib
@@ -294,14 +294,14 @@ def main(argv=None) -> int:
         try:
             text = sys.stdin.read() if p == "-" else open(p, encoding="utf-8", errors="replace").read()
         except OSError as e:
-            print(f"phi_guard: cannot read {p}: {e.strerror}", file=sys.stderr)
+            print(f"phi-hook: cannot read {p}: {e.strerror}", file=sys.stderr)
             return 2
         for h in sorted(sc.scan_text(text, a.min_severity).values(), key=lambda h: (-SEV_RANK[h.severity], h.rule)):
             report.append({"path": p, "rule": h.rule, "severity": h.severity, "count": h.count, "lines": h.lines})
     if a.json:
         print(json.dumps({"clean": not report, "hits": report}, indent=1))
     elif not report:
-        print("phi_guard: clean")
+        print("phi-hook: clean")
     else:
         for r in report:
             print(f"{r['severity']:6} {r['rule']:28} x{r['count']:<5} {r['path']} lines {','.join(map(str, r['lines']))}")

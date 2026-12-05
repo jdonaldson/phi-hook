@@ -9,9 +9,9 @@ import tempfile
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, ROOT)
+sys.path.insert(0, os.path.join(ROOT, "py"))
 sys.path.insert(0, os.path.join(ROOT, "bench"))
-from phi_guard import scanner as S  # noqa: E402
+from phi_ref import scanner as S  # noqa: E402
 from speed_bench import clean_csv, prose, dense_phi  # noqa: E402
 
 src = S.Scanner({})._gate_src["medium"]

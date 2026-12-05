@@ -6,10 +6,10 @@ import sys
 import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-HOOK = os.path.join(ROOT, "phi_guard", "hook.py")
+HOOK = os.path.join(ROOT, "phi_ref", "hook.py")
 VALUES = ["00412377", "88812", "03/14/1961", "123-45-6789"]
 PHI_TEXT = "MRN: 00412377\nCaseID=88812\nDOB: 03/14/1961\nSSN 123-45-6789\n"
-ENV = dict(os.environ, PHI_GUARD_CONFIG="/nonexistent")
+ENV = dict(os.environ, PHI_HOOK_CONFIG="/nonexistent")
 
 
 def run(inp):
@@ -61,7 +61,7 @@ def test_read_gate():
 
 def test_read_own_package_exempt():
     assert run({"hook_event_name": "PreToolUse", "tool_name": "Read",
-                "tool_input": {"file_path": os.path.join(ROOT, "phi_guard", "scanner.py")}})[1] is None
+                "tool_input": {"file_path": os.path.join(ROOT, "phi_ref", "scanner.py")}})[1] is None
 
 
 def test_other_events_and_bad_input():
