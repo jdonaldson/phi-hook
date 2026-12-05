@@ -7,3 +7,5 @@ build/
 dist/
 .phi-hook.toml
 /target
+probe/log/
+probe/targets/

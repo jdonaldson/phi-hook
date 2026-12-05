@@ -13,7 +13,7 @@ ship as a Claude Code plugin and through managed settings without a Python insta
 | Door | Event | Action on a hit |
 |---|---|---|
 | Tool output (Bash, MCP tools: SQL/lake/chat connectors) | `PostToolUse` | **replace** output via `updatedToolOutput` with a value-free report |
-| Reads (Read: the requested page only; Grep; NotebookRead) | `PreToolUse` | deny before the data moves |
+| Reads (Read: the returned page; NotebookRead) | `PostToolUse` | replace the page (`updatedToolOutput`); images/PDFs TBD |
 | Prompts + outbound (UserPromptSubmit; Slack/WebFetch/WebSearch/sub-agent/MCP inputs) | `UserPromptSubmit` / `PreToolUse` | block / deny |
 | Writes + commits (Write/Edit/MultiEdit/NotebookEdit; `git commit`; git pre-commit hook) | `PreToolUse` / git hook | deny / fail the commit |
 
@@ -43,20 +43,19 @@ equivalence and planted-bug checks. A rule change lands in both, or the referenc
 - Config: `.phi-hook.toml` (project) / `~/.config/phi-hook/config.toml` / `$PHI_HOOK_CONFIG`; markers + labels; later
   allow-paths and per-door severity.
 
-## Unknowns to settle with a live probe (before building each door)
+## Probe answers (2026-12-05, docs/hook-payload-probe-findings-2026-12-05.md)
 
-1. Does `updatedToolOutput` keep the original Bash output from the model in a real session? (docs say yes; untested)
-2. Does PostToolUse see the full Bash output (up to the 64 MiB session file) or the ~30k inline cut?
-3. MCP tool `tool_response` shape, and whether `updatedToolOutput` works for MCP tools.
-4. Grep `tool_response` shape (PostToolUse replace vs PreToolUse path-based deny).
-
-A probe hook (logs payload SHAPES and SIZES only, never values) in a scratch project settles all four in one session.
+1. `updatedToolOutput` hides the original from the model: Bash, Read and MCP tools (MCP also honours
+   `updatedMCPToolOutput`). Grep doesn't exist in the tested build.
+2. PostToolUse sees the first 30k chars of Bash output plus `persistedOutputPath`; the hook must scan that file too.
+3. Read: replace `file.content` after the read (exactly the page) instead of pre-scanning the whole file.
+4. Replacement mirrors the original response shape; unknown fields are kept.
 
 ## Phases
 
 0. ✅ Rename, restructure, Rust scanner core + CLI, differential parity with the reference.
-1. Probe hook + live answers to the four unknowns.
-2. `phi-hook hook`: tool-output replace (Bash, MCP) + read gates (Read page, Grep, NotebookRead).
+1. ✅ Probe hook + live answers (2026-12-05).
+2. `phi-hook hook`: shape-mirroring replace for Bash (+ saved-file scan), Read page, MCP tools.
 3. Prompts + outbound.
 4. Writes + commits (+ `phi-hook git-pre-commit`).
 5. Packaging: Claude Code plugin (`.claude-plugin/`, `hooks/hooks.json`), release binaries incl. Windows, managed-settings

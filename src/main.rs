@@ -2,8 +2,11 @@
 //!
 //!   phi-hook scan [--json] [--min-severity low|medium|high] [--config FILE] [--stop-after N] PATH... (- = stdin)
 //!   phi-hook specs [--config FILE]        rule table as JSON (name, severity, pattern, ci)
+//!   phi-hook probe --log FILE            diagnostic hook: logs payload SHAPES, sentinel-triggered replacement tests
 //!
 //! Exit: 0 clean, 1 hit, 2 error.
+
+mod probe;
 
 use phi_hook::{Config, Scanner, Severity};
 use std::io::Read;
@@ -30,6 +33,12 @@ fn read_input(p: &str) -> std::io::Result<String> {
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let Some(cmd) = args.first() else { return usage() };
+    if cmd == "probe" {
+        return match (args.get(1).map(String::as_str), args.get(2)) {
+            (Some("--log"), Some(log)) => ExitCode::from(probe::run(log) as u8),
+            _ => usage(),
+        };
+    }
     let mut json = false;
     let mut floor = Severity::Low;
     let mut config: Option<String> = None;
