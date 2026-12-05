@@ -1,0 +1,8 @@
+{
+  "hooks": {
+    "PostToolUse": [
+      {"matcher": "*", "hooks": [{"type": "command", "command": "\"$CLAUDE_PROJECT_DIR\"/../target/release/phi-hook hook"}]}
+    ]
+  },
+  "enableAllProjectMcpServers": true
+}

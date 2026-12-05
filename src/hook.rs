@@ -1,0 +1,493 @@
+//! `phi-hook hook`: the Claude Code hook. Reads the hook JSON on stdin; on a hit, REPLACES what the model would see
+//! with a value-free report (rule names, counts, line numbers; never matched text).
+//!
+//! PostToolUse (shapes measured live, docs/hook-payload-probe-findings-2026-12-05.md):
+//!   Bash    {stdout, stderr, interrupted, isImage, noOutputExpected[, persistedOutputPath, persistedOutputSize]}
+//!           scan stdout+stderr; if the output was saved to a file (the hook only gets the first 30k chars), scan that
+//!           file too. On a hit: stdout = report, stderr = "", persistedOutputPath = withheld.
+//!   Read    {type: "text", file: {filePath, content, numLines, startLine, totalLines}}: scan file.content (exactly the
+//!           page the model sees), replace it. Other Read types (image, PDF, notebook) pass through for now.
+//!   mcp__*  content blocks [{type, text}] or any JSON: scan every string (non-text strings and numbers as
+//!           `key: value`), replace them. Sent as `updatedToolOutput` AND `updatedMCPToolOutput` (older installs).
+//!   A failed call's string response: scanned and replaced by a string.
+//! The replacement mirrors the original shape; unknown fields are kept.
+//!
+//! Fails CLOSED on these events: config error, unreadable saved file, scan error, panic, or a scan past the deadline
+//! (Claude Code lets the output through when a hook times out) all withhold. Other events/tools: exit 0, no output.
+//!
+//! Env: PHI_HOOK_MIN_SEVERITY (low|medium|high, default medium; unparseable = low), PHI_HOOK_DEADLINE_MS (default
+//! 20000), config via Config::discover.
+
+use phi_hook::{Config, Report, Scanner, Severity};
+use serde_json::{Value, json};
+use std::io::{Read, Write};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::time::Duration;
+
+pub const STOP_AFTER: usize = 20; // enough matching lines to explain a withhold; the rest of a PHI-dense output isn't scanned
+pub const MAX_SAVED_BYTES: u64 = 64 << 20; // Claude Code's saved-output cap; bigger = withheld unscanned
+const MAX_LINES_SHOWN: usize = 10;
+/// Structural strings that must survive replacement (an MCP block needs its `type`); `data` = base64 payloads (images),
+/// not text: not scanned, left as is.
+const KEEP: &[&str] = &["type", "mimeType", "data"];
+const WITHHELD: &str = "[phi-hook: withheld]";
+const CONTEXT: &str = "phi-hook replaced this tool output (possible PHI). Do not try to recover the values \
+                       (re-reading, saved output files, other tools); use aggregates or ask the user.";
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Kind {
+    Bash,
+    Read,
+    Mcp,
+}
+
+enum Source {
+    Text { label: &'static str, text: String, line_offset: usize },
+    File { label: &'static str, path: String },
+}
+
+pub struct Settings {
+    pub floor: Severity,
+    pub deadline: Duration,
+    pub config: Result<Config, String>,
+}
+
+impl Settings {
+    pub fn from_env() -> Self {
+        let floor = match std::env::var("PHI_HOOK_MIN_SEVERITY") {
+            Ok(s) => Severity::parse(&s).unwrap_or(Severity::Low),
+            Err(_) => Severity::Medium,
+        };
+        let deadline = std::env::var("PHI_HOOK_DEADLINE_MS")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .map(Duration::from_millis)
+            .unwrap_or(Duration::from_secs(20));
+        Settings { floor, deadline, config: Config::discover(None) }
+    }
+}
+
+#[derive(Debug)]
+pub struct Outcome {
+    pub stdout: Option<String>,
+    pub stderr: Option<String>,
+    pub exit: u8,
+}
+
+impl Outcome {
+    fn allow() -> Self {
+        Outcome { stdout: None, stderr: None, exit: 0 }
+    }
+}
+
+pub fn run() -> i32 {
+    // A panic message can quote the text being processed: never print it.
+    std::panic::set_hook(Box::new(|_| {}));
+    let mut raw = Vec::new();
+    if std::io::stdin().read_to_end(&mut raw).is_err() {
+        eprintln!("phi-hook: cannot read hook input");
+        return 2;
+    }
+    let o = handle(&String::from_utf8_lossy(&raw), Settings::from_env());
+    if let Some(s) = &o.stdout {
+        let mut out = std::io::stdout().lock();
+        let _ = out.write_all(s.as_bytes());
+        let _ = out.flush();
+    }
+    if let Some(e) = &o.stderr {
+        eprintln!("{e}");
+    }
+    o.exit as i32
+}
+
+pub fn handle(raw: &str, st: Settings) -> Outcome {
+    let Ok(p) = serde_json::from_str::<Value>(raw) else {
+        // Can't tell the event; exit 2 blocks where Claude Code allows it (Pre* events, prompts).
+        return Outcome { stdout: None, stderr: Some("phi-hook: hook input is not JSON".into()), exit: 2 };
+    };
+    let ev = p.get("hook_event_name").and_then(Value::as_str).unwrap_or("");
+    let tool = p.get("tool_name").and_then(Value::as_str).unwrap_or("");
+    if ev != "PostToolUse" {
+        return Outcome::allow();
+    }
+    let kind = match tool {
+        "Bash" => Kind::Bash,
+        "Read" => Kind::Read,
+        t if t.starts_with("mcp__") => Kind::Mcp,
+        _ => return Outcome::allow(),
+    };
+    let Some(resp) = p.get("tool_response") else { return Outcome::allow() };
+    let Some(sources) = plan(kind, resp) else { return Outcome::allow() };
+    match verdict(sources, st) {
+        None => Outcome::allow(),
+        Some(reason) => Outcome { stdout: Some(render(kind, resp, &reason)), stderr: None, exit: 0 },
+    }
+}
+
+/// What to scan, or None for response types this hook doesn't handle (yet).
+fn plan(kind: Kind, resp: &Value) -> Option<Vec<Source>> {
+    if let Value::String(s) = resp {
+        return Some(vec![Source::Text { label: "output", text: s.clone(), line_offset: 0 }]);
+    }
+    match kind {
+        Kind::Bash => {
+            let o = resp.as_object()?;
+            let out = o.get("stdout").and_then(Value::as_str).unwrap_or("");
+            let err = o.get("stderr").and_then(Value::as_str).unwrap_or("");
+            let text = if err.is_empty() { out.to_string() } else { format!("{out}\n{err}") };
+            let mut v = vec![Source::Text { label: "output", text, line_offset: 0 }];
+            if let Some(path) = o.get("persistedOutputPath").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                v.push(Source::File { label: "saved output", path: path.to_string() });
+            }
+            Some(v)
+        }
+        Kind::Read => {
+            if resp.get("type").and_then(Value::as_str) != Some("text") {
+                return None;
+            }
+            let f = resp.get("file")?;
+            let content = f.get("content")?.as_str()?;
+            let start = f.get("startLine").and_then(Value::as_u64).unwrap_or(1).max(1) as usize;
+            Some(vec![Source::Text { label: "file", text: content.to_string(), line_offset: start - 1 }])
+        }
+        Kind::Mcp => {
+            let mut t = String::new();
+            flatten(resp, None, &mut t);
+            Some(vec![Source::Text { label: "result", text: t, line_offset: 0 }])
+        }
+    }
+}
+
+/// MCP results as scannable text: `text` strings raw (so line numbers match the block), other strings and numbers as
+/// `key: value` so a label in a JSON key still meets its value (`{"mrn": 1234567}`).
+fn flatten(v: &Value, key: Option<&str>, out: &mut String) {
+    match v {
+        Value::String(s) => match key {
+            Some(k) if KEEP.contains(&k) => {}
+            None | Some("text") => {
+                out.push_str(s);
+                out.push('\n');
+            }
+            Some(k) => {
+                out.push_str(k);
+                out.push_str(": ");
+                out.push_str(s);
+                out.push('\n');
+            }
+        },
+        Value::Number(n) => {
+            if let Some(k) = key.filter(|k| !KEEP.contains(k)) {
+                out.push_str(&format!("{k}: {n}\n"));
+            }
+        }
+        Value::Array(a) => a.iter().for_each(|x| flatten(x, key, out)),
+        Value::Object(o) => o.iter().for_each(|(k, x)| flatten(x, Some(k), out)),
+        _ => {}
+    }
+}
+
+/// None = clean. Some(reason) = withhold. Runs the scan on a thread so a slow scan withholds instead of timing out.
+fn verdict(sources: Vec<Source>, st: Settings) -> Option<String> {
+    let (tx, rx) = mpsc::channel();
+    let (floor, cfg) = (st.floor, st.config);
+    std::thread::spawn(move || {
+        let _ = tx.send(scan_sources(&sources, cfg, floor));
+    });
+    match rx.recv_timeout(st.deadline) {
+        Ok(Ok(found)) => found,
+        Ok(Err(e)) => Some(format!("phi-hook could not scan it ({e}); withheld (fail closed)")),
+        Err(RecvTimeoutError::Timeout) => {
+            Some(format!("scan did not finish within {} ms; withheld (fail closed)", st.deadline.as_millis()))
+        }
+        Err(RecvTimeoutError::Disconnected) => Some("phi-hook internal error; withheld (fail closed)".into()),
+    }
+}
+
+fn scan_sources(sources: &[Source], cfg: Result<Config, String>, floor: Severity) -> Result<Option<String>, String> {
+    let cfg = cfg.map_err(|e| format!("config error: {e}"))?;
+    let sc = Scanner::new(&cfg)?;
+    for s in sources {
+        let (label, rep, off) = match s {
+            Source::Text { label, text, line_offset } => (*label, sc.scan(text, floor, MAX_LINES_SHOWN, Some(STOP_AFTER)), *line_offset),
+            Source::File { label, path } => {
+                let text = read_saved(path)?;
+                (*label, sc.scan(&text, floor, MAX_LINES_SHOWN, Some(STOP_AFTER)), 0)
+            }
+        };
+        if !rep.hits.is_empty() {
+            return Ok(Some(summary(label, &rep, off)));
+        }
+    }
+    Ok(None)
+}
+
+fn read_saved(path: &str) -> Result<String, String> {
+    let meta = std::fs::metadata(path).map_err(|e| format!("saved output unreadable: {:?}", e.kind()))?;
+    if meta.len() > MAX_SAVED_BYTES {
+        return Err(format!("saved output over {} MiB", MAX_SAVED_BYTES >> 20));
+    }
+    let raw = std::fs::read(path).map_err(|e| format!("saved output unreadable: {:?}", e.kind()))?;
+    Ok(String::from_utf8_lossy(&raw).into_owned())
+}
+
+fn summary(label: &str, rep: &Report, off: usize) -> String {
+    let mut hits: Vec<_> = rep.hits.values().collect();
+    hits.sort_by(|a, b| b.severity.cmp(&a.severity).then(a.rule.cmp(&b.rule)));
+    let parts: Vec<String> = hits
+        .iter()
+        .map(|h| {
+            let l: Vec<String> = h.lines.iter().map(|n| (n + off).to_string()).collect();
+            format!("{} x{} (lines {})", h.rule, h.count, l.join(","))
+        })
+        .collect();
+    let mut s = format!("{label}: {}", parts.join("; "));
+    if rep.truncated {
+        s.push_str(&format!(" [first {STOP_AFTER} matching lines only]"));
+    }
+    s
+}
+
+fn render(kind: Kind, resp: &Value, reason: &str) -> String {
+    let what = match kind {
+        Kind::Bash => "command's output",
+        Kind::Read => "file page",
+        Kind::Mcp => "tool result",
+    };
+    let msg = format!(
+        "[phi-hook withheld this {what}: possible PHI. {reason}. Matched text is not shown. \
+         Work with aggregates only (counts, column names), or ask the user.]"
+    );
+    let replaced = match (resp, kind) {
+        (Value::String(_), _) => json!(msg),
+        (_, Kind::Bash) => {
+            let mut r = resp.clone();
+            if let Some(o) = r.as_object_mut() {
+                o.insert("stdout".into(), json!(msg));
+                if o.contains_key("stderr") {
+                    o.insert("stderr".into(), json!(""));
+                }
+                if o.contains_key("persistedOutputPath") {
+                    o.insert("persistedOutputPath".into(), json!(WITHHELD));
+                }
+            }
+            r
+        }
+        (_, Kind::Read) => {
+            let mut r = resp.clone();
+            if let Some(f) = r.get_mut("file").and_then(Value::as_object_mut) {
+                f.insert("content".into(), json!(msg));
+            }
+            r
+        }
+        (_, Kind::Mcp) => {
+            let mut r = resp.clone();
+            let mut first = true;
+            blank(&mut r, None, &msg, &mut first);
+            if first {
+                // no string to carry the report (the hit was in a number): send a plain text block instead
+                r = json!([{"type": "text", "text": msg}]);
+            }
+            r
+        }
+    };
+    let mut h = json!({"hookEventName": "PostToolUse", "updatedToolOutput": replaced, "additionalContext": CONTEXT});
+    if kind == Kind::Mcp {
+        h["updatedMCPToolOutput"] = h["updatedToolOutput"].clone();
+    }
+    json!({"hookSpecificOutput": h}).to_string()
+}
+
+/// Mirror `flatten`: the first scanned string carries the report, the others become "", keyed numbers become 0.
+fn blank(v: &mut Value, key: Option<&str>, msg: &str, first: &mut bool) {
+    let keep = key.is_some_and(|k| KEEP.contains(&k));
+    match v {
+        Value::String(s) if !keep => {
+            if *first {
+                *s = msg.to_string();
+                *first = false;
+            } else {
+                s.clear();
+            }
+        }
+        Value::Number(_) if !keep && key.is_some() => *v = json!(0),
+        Value::Array(a) => a.iter_mut().for_each(|x| blank(x, key, msg, first)),
+        Value::Object(o) => o.iter_mut().for_each(|(k, x)| blank(x, Some(k.as_str()), msg, first)),
+        _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SECRETS: &[&str] = &["1234567", "AB12345", "01/02/1990", "123-45-6789"];
+
+    fn st() -> Settings {
+        Settings { floor: Severity::Medium, deadline: Duration::from_secs(10), config: Ok(Config::default()) }
+    }
+
+    fn post(tool: &str, resp: Value) -> String {
+        json!({"hook_event_name": "PostToolUse", "tool_name": tool, "tool_input": {}, "tool_response": resp,
+               "session_id": "s", "cwd": "/x"})
+        .to_string()
+    }
+
+    /// Run the hook; assert no synthetic secret appears anywhere in what it prints. Returns the parsed output.
+    fn run_ok(input: &str, s: Settings) -> Option<Value> {
+        let o = handle(input, s);
+        assert_eq!(o.exit, 0);
+        let out = o.stdout?;
+        for sec in SECRETS {
+            assert!(!out.contains(sec), "hook output leaked {sec}: {out}");
+        }
+        Some(serde_json::from_str(&out).unwrap())
+    }
+
+    fn updated(v: &Value) -> &Value {
+        &v["hookSpecificOutput"]["updatedToolOutput"]
+    }
+
+    fn bash(stdout: &str, stderr: &str) -> Value {
+        json!({"stdout": stdout, "stderr": stderr, "interrupted": true, "isImage": false, "noOutputExpected": false})
+    }
+
+    #[test]
+    fn bash_clean_passes() {
+        assert!(run_ok(&post("Bash", bash("po,qty\n1,2\n", "")), st()).is_none());
+    }
+
+    #[test]
+    fn bash_hit_mirrors_shape_and_hides_values() {
+        let v = run_ok(&post("Bash", bash("ok\nMRN: 1234567\n", "warn: SSN 123-45-6789")), st()).unwrap();
+        let u = updated(&v);
+        let s = u["stdout"].as_str().unwrap();
+        assert!(s.contains("label+value:mrn x1 (lines 2)"), "{s}");
+        assert!(s.contains("ssn"), "{s}");
+        assert_eq!(u["stderr"], "");
+        assert_eq!(u["interrupted"], true);
+        assert_eq!(u["isImage"], false);
+        assert_eq!(u["noOutputExpected"], false);
+        assert_eq!(v["hookSpecificOutput"]["hookEventName"], "PostToolUse");
+        assert!(v["hookSpecificOutput"].get("updatedMCPToolOutput").is_none());
+    }
+
+    #[test]
+    fn bash_saved_output_is_scanned_and_path_withheld() {
+        let dir = std::env::temp_dir().join(format!("phi-hook-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("saved-output.txt");
+        let body = format!("{}\nPatient ID: AB12345\n", "x".repeat(40_000));
+        std::fs::write(&path, &body).unwrap();
+        let p = path.to_str().unwrap();
+        let mut r = bash(&body[..30_000], "");
+        r["persistedOutputPath"] = json!(p);
+        r["persistedOutputSize"] = json!(body.len());
+        let v = run_ok(&post("Bash", r), st()).unwrap();
+        let u = updated(&v);
+        assert!(u["stdout"].as_str().unwrap().contains("saved output: label+value:patient x1 (lines 2)"));
+        assert_eq!(u["persistedOutputPath"], WITHHELD);
+        assert_eq!(u["persistedOutputSize"], body.len());
+        assert!(!v.to_string().contains(p), "path leaked");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bash_saved_output_missing_fails_closed() {
+        let mut r = bash("fine\n", "");
+        r["persistedOutputPath"] = json!("/nonexistent/phi-hook/saved.txt");
+        let v = run_ok(&post("Bash", r), st()).unwrap();
+        assert!(updated(&v)["stdout"].as_str().unwrap().contains("fail closed"));
+    }
+
+    #[test]
+    fn read_page_replaced_with_file_line_numbers() {
+        let r = json!({"type": "text", "file": {"filePath": "/x/a.txt", "content": "a\nMRN: 1234567\n", "numLines": 2,
+                       "startLine": 41, "totalLines": 99}});
+        let v = run_ok(&post("Read", r), st()).unwrap();
+        let u = updated(&v);
+        assert!(u["file"]["content"].as_str().unwrap().contains("(lines 42)"));
+        assert_eq!(u["type"], "text");
+        assert_eq!(u["file"]["filePath"], "/x/a.txt");
+        assert_eq!(u["file"]["startLine"], 41);
+    }
+
+    #[test]
+    fn read_non_text_passes_through() {
+        let r = json!({"type": "image", "file": {"base64": "MRN: 1234567", "type": "image/png"}});
+        assert!(run_ok(&post("Read", r), st()).is_none());
+    }
+
+    #[test]
+    fn mcp_text_blocks_replaced_both_fields() {
+        let r = json!([{"type": "text", "text": "rows: 3"}, {"type": "text", "text": "DOB: 01/02/1990"}]);
+        let v = run_ok(&post("mcp__lake__query", r), st()).unwrap();
+        let h = &v["hookSpecificOutput"];
+        assert_eq!(h["updatedToolOutput"], h["updatedMCPToolOutput"]);
+        let u = updated(&v);
+        assert_eq!(u[0]["type"], "text");
+        assert_eq!(u[1]["type"], "text");
+        assert!(u[0]["text"].as_str().unwrap().contains("label+value:dob x1 (lines 2)"));
+        assert_eq!(u[1]["text"], "");
+    }
+
+    #[test]
+    fn mcp_label_in_json_key_meets_numeric_value() {
+        let r = json!({"rows": [{"mrn": 1234567, "qty": 2}], "note": "x"});
+        let v = run_ok(&post("mcp__db__sql", r), st()).unwrap();
+        let u = updated(&v);
+        assert_eq!(u["rows"][0]["mrn"], 0);
+        assert!(u["note"].as_str().unwrap().contains("label+value:mrn"));
+    }
+
+    #[test]
+    fn mcp_image_data_kept() {
+        let r = json!([{"type": "image", "data": "aGVsbG8=", "mimeType": "image/png"}, {"type": "text", "text": "MRN: 1234567"}]);
+        let v = run_ok(&post("mcp__x__y", r), st()).unwrap();
+        let u = updated(&v);
+        assert_eq!(u[0]["data"], "aGVsbG8=");
+        assert_eq!(u[0]["mimeType"], "image/png");
+    }
+
+    #[test]
+    fn failed_call_string_response() {
+        let v = run_ok(&post("Bash", json!("Error: MRN: 1234567 not found")), st()).unwrap();
+        assert!(updated(&v).as_str().unwrap().starts_with("[phi-hook withheld"));
+    }
+
+    #[test]
+    fn other_events_and_tools_pass() {
+        let p = json!({"hook_event_name": "UserPromptSubmit", "prompt": "MRN: 1234567"}).to_string();
+        assert!(run_ok(&p, st()).is_none());
+        assert!(run_ok(&post("Write", json!({"content": "MRN: 1234567"})), st()).is_none());
+        let pre = json!({"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": "ls"}}).to_string();
+        assert!(run_ok(&pre, st()).is_none());
+    }
+
+    #[test]
+    fn malformed_input_exits_2() {
+        let o = handle("{not json", st());
+        assert_eq!(o.exit, 2);
+        assert!(o.stdout.is_none());
+    }
+
+    #[test]
+    fn config_error_fails_closed() {
+        let s = Settings { config: Err("bad toml".into()), ..st() };
+        let v = run_ok(&post("Bash", bash("clean\n", "")), s).unwrap();
+        assert!(updated(&v)["stdout"].as_str().unwrap().contains("config error"));
+    }
+
+    #[test]
+    fn deadline_fails_closed() {
+        let s = Settings { deadline: Duration::ZERO, ..st() };
+        let v = run_ok(&post("Bash", bash(&"Patient ID none\n".repeat(200_000), "")), s).unwrap();
+        assert!(updated(&v)["stdout"].as_str().unwrap().contains("did not finish"));
+    }
+
+    #[test]
+    fn severity_floor_respected() {
+        assert!(run_ok(&post("Bash", bash("contact: a.b@example.com\n", "")), st()).is_none());
+        let low = Settings { floor: Severity::Low, ..st() };
+        assert!(run_ok(&post("Bash", bash("contact: a.b@example.com\n", "")), low).is_some());
+    }
+}

@@ -9,3 +9,5 @@ dist/
 /target
 probe/log/
 probe/targets/
+live/log/
+live/targets/

@@ -2,10 +2,12 @@
 //!
 //!   phi-hook scan [--json] [--min-severity low|medium|high] [--config FILE] [--stop-after N] PATH... (- = stdin)
 //!   phi-hook specs [--config FILE]        rule table as JSON (name, severity, pattern, ci)
+//!   phi-hook hook                        Claude Code hook (JSON on stdin): replaces tool output that looks like PHI
 //!   phi-hook probe --log FILE            diagnostic hook: logs payload SHAPES, sentinel-triggered replacement tests
 //!
 //! Exit: 0 clean, 1 hit, 2 error.
 
+mod hook;
 mod probe;
 
 use phi_hook::{Config, Scanner, Severity};
@@ -13,7 +15,7 @@ use std::io::Read;
 use std::process::ExitCode;
 
 fn usage() -> ExitCode {
-    eprintln!("usage: phi-hook scan [--json] [--min-severity S] [--config F] [--stop-after N] PATH...\n       phi-hook specs [--config F]");
+    eprintln!("usage: phi-hook scan [--json] [--min-severity S] [--config F] [--stop-after N] PATH...\n       phi-hook specs [--config F]\n       phi-hook hook   (JSON on stdin)");
     ExitCode::from(2)
 }
 
@@ -33,6 +35,9 @@ fn read_input(p: &str) -> std::io::Result<String> {
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let Some(cmd) = args.first() else { return usage() };
+    if cmd == "hook" {
+        return ExitCode::from(hook::run() as u8);
+    }
     if cmd == "probe" {
         return match (args.get(1).map(String::as_str), args.get(2)) {
             (Some("--log"), Some(log)) => ExitCode::from(probe::run(log) as u8),
