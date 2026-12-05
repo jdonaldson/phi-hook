@@ -1,0 +1,23 @@
+[project]
+name = "phi-guard"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+version = "0.0.1"
+description = "Keep obvious PHI out of an AI coding agent's context: value-free rule scanner + Claude Code hook"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.optional-dependencies]
+bakeoff = ["presidio-analyzer", "faker"]
+
+[project.scripts]
+phi-guard = "phi_guard.scanner:main"
+phi-guard-hook = "phi_guard.hook:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["phi_guard"]
