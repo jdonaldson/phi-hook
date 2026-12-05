@@ -1,10 +1,12 @@
-# phi-guard (working name)
+# phi-hook
 
-Keep obvious PHI out of an AI coding agent's context. A small, stdlib-only, rule-based scanner plus a Claude Code hook
+Keep obvious PHI out of an AI coding agent's context. A rule-based scanner (one Rust binary) plus Claude Code hooks
 that **replaces** a command's output before the model sees it, and **blocks** a file read before it happens, whenever
 the text looks like patient data. It never echoes what it matched.
 
-> Status: pre-release, not published. Licence: Apache-2.0 (see LICENSE). Name is temporary (`phi-guard` is taken on PyPI).
+> Status: pre-release, not published. Licence: Apache-2.0 (see LICENSE). Mid-rewrite from a Python prototype (`py/phi_ref`, kept as the
+> reference implementation) to Rust; the install and usage sections below still describe the prototype until the Rust hook lands.
+> Design and roadmap: `docs/phi-hook-design-and-roadmap.md`.
 
 ## Why
 
@@ -28,9 +30,9 @@ without a label. It narrows risk; it does not make data safe. See the bake-off f
 ## Use
 
 ```
-python3 -m phi_guard.scanner FILE ...                 # human-readable; exit 1 on a hit
-cmd | python3 -m phi_guard.scanner --json -
-python3 -m phi_guard.scanner --min-severity high FILE
+PYTHONPATH=py python3 -m phi_ref.scanner FILE ...                 # human-readable; exit 1 on a hit
+cmd | PYTHONPATH=py python3 -m phi_ref.scanner --json -
+PYTHONPATH=py python3 -m phi_ref.scanner --min-severity high FILE
 ```
 
 Output is rule, severity, count and line numbers. Never the matched text: a masked excerpt still leaks.
@@ -39,8 +41,8 @@ Output is rule, severity, count and line numbers. Never the matched text: a mask
 
 ```json
 "hooks": {
-  "PostToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "python3 -I /path/to/phi-guard/phi_guard/hook.py"}]}],
-  "PreToolUse":  [{"matcher": "Read", "hooks": [{"type": "command", "command": "python3 -I /path/to/phi-guard/phi_guard/hook.py"}]}]
+  "PostToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "python3 -I /path/to/phi-hook/py/phi_ref/hook.py"}]}],
+  "PreToolUse":  [{"matcher": "Read", "hooks": [{"type": "command", "command": "python3 -I /path/to/phi-hook/py/phi_ref/hook.py"}]}]
 }
 ```
 
@@ -50,11 +52,11 @@ Output is rule, severity, count and line numbers. Never the matched text: a mask
 - **Read (PreToolUse):** scans the file on disk first and denies the read on a hit (Read's post-tool output shape
   isn't documented, and a mismatched replacement falls back to the original).
 - **Fails closed:** a scanner error withholds the output / denies the read.
-- `PHI_GUARD_MIN_SEVERITY` (default `medium`).
+- `PHI_HOOK_MIN_SEVERITY` (default `medium`).
 
 ### Org-specific config (kept out of this repo)
 
-`$PHI_GUARD_CONFIG`, `$CLAUDE_PROJECT_DIR/.phi-guard.toml`, or `~/.config/phi-guard/config.toml`:
+`$PHI_HOOK_CONFIG`, `$CLAUDE_PROJECT_DIR/.phi-hook.toml`, or `~/.config/phi-hook/config.toml`:
 
 ```toml
 markers = ["AcmeClinicalExtract_\\w+", "tmp_case_history"]   # regexes, case-insensitive, severity high

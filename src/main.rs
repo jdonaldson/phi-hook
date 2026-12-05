@@ -1,0 +1,115 @@
+//! phi-hook CLI. Value-free output: rule, severity, count, line numbers; never the matched text.
+//!
+//!   phi-hook scan [--json] [--min-severity low|medium|high] [--config FILE] [--stop-after N] PATH... (- = stdin)
+//!   phi-hook specs [--config FILE]        rule table as JSON (name, severity, pattern, ci)
+//!
+//! Exit: 0 clean, 1 hit, 2 error.
+
+use phi_hook::{Config, Scanner, Severity};
+use std::io::Read;
+use std::process::ExitCode;
+
+fn usage() -> ExitCode {
+    eprintln!("usage: phi-hook scan [--json] [--min-severity S] [--config F] [--stop-after N] PATH...\n       phi-hook specs [--config F]");
+    ExitCode::from(2)
+}
+
+fn read_input(p: &str) -> std::io::Result<String> {
+    let mut raw = Vec::new();
+    if p == "-" {
+        std::io::stdin().read_to_end(&mut raw)?;
+    } else {
+        raw = std::fs::read(p)?;
+    }
+    Ok(match String::from_utf8(raw) {
+        Ok(s) => s,
+        Err(e) => String::from_utf8_lossy(e.as_bytes()).into_owned(),
+    })
+}
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let Some(cmd) = args.first() else { return usage() };
+    let mut json = false;
+    let mut floor = Severity::Low;
+    let mut config: Option<String> = None;
+    let mut stop_after: Option<usize> = None;
+    let mut paths = Vec::new();
+    let mut it = args[1..].iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--json" => json = true,
+            "--min-severity" => match it.next().and_then(|s| Severity::parse(s)) {
+                Some(s) => floor = s,
+                None => return usage(),
+            },
+            "--config" => config = it.next().cloned(),
+            "--stop-after" => match it.next().and_then(|s| s.parse().ok()) {
+                Some(n) => stop_after = Some(n),
+                None => return usage(),
+            },
+            _ => paths.push(a.clone()),
+        }
+    }
+    let cfg = match Config::discover(config.as_deref()) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("phi-hook: config error: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    match cmd.as_str() {
+        "specs" => {
+            let v: Vec<_> = Scanner::specs(&cfg)
+                .into_iter()
+                .map(|s| serde_json::json!({"name": s.name, "severity": s.severity.as_str(), "pattern": s.pattern, "ci": s.ci}))
+                .collect();
+            println!("{}", serde_json::to_string_pretty(&v).unwrap());
+            ExitCode::SUCCESS
+        }
+        "scan" => {
+            if paths.is_empty() {
+                return usage();
+            }
+            let sc = match Scanner::new(&cfg) {
+                Ok(s) => s,
+                Err(e) => {
+                    eprintln!("phi-hook: {e}");
+                    return ExitCode::from(2);
+                }
+            };
+            let mut report = Vec::new();
+            for p in &paths {
+                let text = match read_input(p) {
+                    Ok(t) => t,
+                    Err(e) => {
+                        eprintln!("phi-hook: cannot read {p}: {}", e.kind());
+                        return ExitCode::from(2);
+                    }
+                };
+                let rep = sc.scan(&text, floor, 20, stop_after);
+                let mut hits: Vec<_> = rep.hits.into_values().collect();
+                hits.sort_by(|a, b| b.severity.cmp(&a.severity).then(a.rule.cmp(&b.rule)));
+                for h in hits {
+                    report.push((p.clone(), h));
+                }
+            }
+            if json {
+                let hits: Vec<_> = report
+                    .iter()
+                    .map(|(p, h)| serde_json::json!({"path": p, "rule": h.rule, "severity": h.severity.as_str(), "count": h.count, "lines": h.lines}))
+                    .collect();
+                println!("{}", serde_json::json!({"clean": report.is_empty(), "hits": hits}));
+            } else if report.is_empty() {
+                println!("phi-hook: clean");
+            } else {
+                for (p, h) in &report {
+                    let lines: Vec<String> = h.lines.iter().map(|l| l.to_string()).collect();
+                    println!("{:6} {:28} x{:<5} {} lines {}", h.severity.as_str(), h.rule, h.count, p, lines.join(","));
+                }
+            }
+            if report.is_empty() { ExitCode::SUCCESS } else { ExitCode::from(1) }
+        }
+        _ => usage(),
+    }
+}

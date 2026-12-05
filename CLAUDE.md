@@ -1,34 +1,41 @@
-# phi-guard
+# phi-hook
 
-Standalone, intended open source (not published). Value-free PHI scanner + Claude Code hook. Started 2026-12-04, split
-out of a private internal version.
+Standalone, intended open source on Justin's personal GitHub (Apache-2.0, not published yet). Keeps obvious PHI out of an
+AI coding agent's context: value-free scanner + Claude Code hooks, one Rust binary. Started 2026-12-04 as a Python
+prototype (phi-guard); rewritten ground-up in Rust from 2026-12-05. Design + roadmap:
+`docs/phi-hook-design-and-roadmap.md`.
 
 ## Rules for this repo
 
-- **Synthetic data only.** Never add real records, real customer/org names, real file or table names, or anything
-  from an employer's systems. Org-specific markers belong in a user's `.phi-guard.toml`, never in the repo.
-- **Never echo matched text** in any output path (CLI, hook, errors, tests). Tests assert this; keep them.
-- **No incident narrative.** The README explains the general risk (agents peeking at data), not any specific event.
-- Stdlib only for `phi_guard/`. Presidio/Faker are bake-off extras.
-- Keep scan results identical to a per-line scan: patterns use HS (whitespace minus line breaks), never `\s`.
-  Don't type U+2028/U+2029 literally into source: they split lines; write `\u2028`.
+- **Synthetic data only.** Never add real records, real customer/org names, real file/table/column names, real counts,
+  or anything from an employer's systems. Org-specific markers belong in a user's `.phi-hook.toml`, never in the repo.
+  Sweep before every commit (gitleaks + a grep for work-derived terms).
+- **Never echo matched text** in any output path (CLI, hook, errors, tests).
+- **No incident narrative.** Explain the general risk (agents peeking at data), not any specific event.
+- **Rust == Python reference.** `py/phi_ref` is the oracle. Any rule change lands in both; `make diff` must report 0
+  mismatches. `\w \W \b \B` are rewritten to Python's word definition (`py_word_compat`); keep it.
+- **Prefilter invariant**: every rule match contains its family's keyword (aho-corasick) or a core regex. When changing
+  rules or keywords run `make test` (incl. `py/tests/test_equivalence.py`), `bench/mutation_check.py`, and `make diff`.
+- Patterns: HS (whitespace minus line breaks), never `\s`. Don't type U+2028/U+2029 or other invisible chars literally
+  into source; write escapes (`\x{2028}` in Rust patterns, ` ` in Python). Watch `format!` braces: `\x{{b0}}`.
+- Rule regexes compile lazily (`OnceLock`); start-up must stay a few ms. Config patterns compile eagerly (as cores) so a
+  bad user regex fails at start-up.
+- Commits here carry NO Claude trailer.
 
 ## Layout
 
-- `phi_guard/scanner.py`: rules, keyword prefilter, gate, `Scanner(config)`, CLI.
-- `phi_guard/hook.py`: PostToolUse Bash (`updatedToolOutput`) + PreToolUse Read (deny). Fails closed. Stops after 20
-  matching lines (`STOP_AFTER`).
-- `tests/`: synthetic; run `python3 tests/test_scanner.py && python3 tests/test_hook.py && python3 tests/test_equivalence.py`.
-- `bakeoff/`: rules vs Presidio harness + results (needs a venv with presidio-analyzer, spaCy en_core_web_sm/lg, faker).
-- `bench/`: speed (`speed_bench.py`, `latency_bench.py`), prefilter experiments, `mutation_check.py`, results md.
+- `src/lib.rs`: rules, fold, aho-corasick prefilter, per-line rule matching, config. `src/main.rs`: CLI (`scan`, `specs`).
+- `py/phi_ref/`: Python reference (scanner + prototype hook). `py/tests/`: its tests.
+- `bench/`: `diff_rust_vs_ref.py` (parity), `rust_speed.py`, Python speed/latency/prefilter experiments,
+  `mutation_check.py`, phi-gate comparison, result write-ups.
+- `bakeoff/`: rules vs Presidio (needs a venv: presidio-analyzer, faker, spaCy en_core_web_sm/lg).
+- `docs/`: design + roadmap.
 
-## Prefilter invariant
+## Build / test
 
-Every gate match must contain a `LABEL_KEYWORDS`/`AGE_KEYWORDS` literal (after `_fold`) or a core regex match. When you
-change `LABELS`, `AGE`, `SSN`, `EMAIL`, `PHONE` or the keywords: run `tests/test_equivalence.py` (fast scan == per-line
-scan) AND `bench/mutation_check.py` (planted prefilter bugs must all be CAUGHT). `_fold` exists because `re.I` matches
-U+0130/U+0131/U+017F/U+212A to ASCII letters and `casefold()` gets two of them wrong.
+`make test` (Rust unit + Python reference + diff), `make diff`, `make bench`. The Makefile sets
+`CARGO_HOME=~/.cache/cargo` because sandboxed sessions can't write `~/.cargo`.
 
 ## Current frontier
 
-See `.resume/phi-guard.md`.
+See `.resume/phi-hook.md`.
