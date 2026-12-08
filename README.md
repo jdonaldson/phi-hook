@@ -85,6 +85,13 @@ python3 tests/test_scanner.py && python3 tests/test_hook.py && python3 tests/tes
 
 All test data is synthetic.
 
+## Prior art
+
+[obutuz/phi-gate](https://github.com/obutuz/phi-gate) (MIT) covers more doors: it also blocks prompts, writes, commits
+and outbound tools. For tool output it *flags* the result after the data is already in context. phi-hook *replaces* that
+output, so the model only ever gets a value-free report. No code is shared. Measured comparison:
+`bench/phi-gate-vs-phi-guard-comparison-2026-12-05.md`.
+
 ## AI assistance
 
 Written with Claude (Anthropic) via Claude Code, reviewed by the maintainer.
