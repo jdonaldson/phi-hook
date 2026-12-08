@@ -21,7 +21,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 from phi_ref import scanner as S  # noqa: E402
 
-BREAKS = ["\n", "\r\n", "\r", "\v", "\f", "\x1c", "\x1d", "\x1e", "\x85", " ", " "]
+BREAKS = ["\n", "\r\n", "\r", "\v", "\f", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029"]
 SPECIAL = {"i": ["İ", "ı"], "s": ["ſ"], "k": ["K"]}
 FILL = "abcdefghijklmnopqrstuvwxyz ABCXYZ0123456789 _-.#:,|=\t'\"/@()éßİ"
 

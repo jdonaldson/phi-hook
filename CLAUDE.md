@@ -17,7 +17,7 @@ prototype (phi-guard); rewritten ground-up in Rust from 2026-12-05. Design + roa
 - **Prefilter invariant**: every rule match contains its family's keyword (aho-corasick) or a core regex. When changing
   rules or keywords run `make test` (incl. `py/tests/test_equivalence.py`), `bench/mutation_check.py`, and `make diff`.
 - Patterns: HS (whitespace minus line breaks), never `\s`. Don't type U+2028/U+2029 or other invisible chars literally
-  into source; write escapes (`\x{2028}` in Rust patterns, ` ` in Python). Watch `format!` braces: `\x{{b0}}`.
+  into source; write escapes (`\x{2028}` in Rust patterns, `\u2028` in Python). Watch `format!` braces: `\x{{b0}}`.
 - Rule regexes compile lazily (`OnceLock`); start-up must stay a few ms. Config patterns compile eagerly (as cores) so a
   bad user regex fails at start-up.
 - Commits here carry NO Claude trailer.
