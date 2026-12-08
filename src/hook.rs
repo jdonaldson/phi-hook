@@ -42,8 +42,15 @@ enum Kind {
 }
 
 enum Source {
-    Text { label: &'static str, text: String, line_offset: usize },
-    File { label: &'static str, path: String },
+    Text {
+        label: &'static str,
+        text: String,
+        line_offset: usize,
+    },
+    File {
+        label: &'static str,
+        path: String,
+    },
 }
 
 pub struct Settings {
@@ -63,7 +70,11 @@ impl Settings {
             .and_then(|s| s.parse().ok())
             .map(Duration::from_millis)
             .unwrap_or(Duration::from_secs(20));
-        Settings { floor, deadline, config: Config::discover(None) }
+        Settings {
+            floor,
+            deadline,
+            config: Config::discover(None),
+        }
     }
 }
 
@@ -76,7 +87,11 @@ pub struct Outcome {
 
 impl Outcome {
     fn allow() -> Self {
-        Outcome { stdout: None, stderr: None, exit: 0 }
+        Outcome {
+            stdout: None,
+            stderr: None,
+            exit: 0,
+        }
     }
 }
 
@@ -103,7 +118,11 @@ pub fn run() -> i32 {
 pub fn handle(raw: &str, st: Settings) -> Outcome {
     let Ok(p) = serde_json::from_str::<Value>(raw) else {
         // Can't tell the event; exit 2 blocks where Claude Code allows it (Pre* events, prompts).
-        return Outcome { stdout: None, stderr: Some("phi-hook: hook input is not JSON".into()), exit: 2 };
+        return Outcome {
+            stdout: None,
+            stderr: Some("phi-hook: hook input is not JSON".into()),
+            exit: 2,
+        };
     };
     let ev = p.get("hook_event_name").and_then(Value::as_str).unwrap_or("");
     let tool = p.get("tool_name").and_then(Value::as_str).unwrap_or("");
@@ -116,28 +135,55 @@ pub fn handle(raw: &str, st: Settings) -> Outcome {
         t if t.starts_with("mcp__") => Kind::Mcp,
         _ => return Outcome::allow(),
     };
-    let Some(resp) = p.get("tool_response") else { return Outcome::allow() };
-    let Some(sources) = plan(kind, resp) else { return Outcome::allow() };
+    let Some(resp) = p.get("tool_response") else {
+        return Outcome::allow();
+    };
+    let Some(sources) = plan(kind, resp) else {
+        return Outcome::allow();
+    };
     match verdict(sources, st) {
         None => Outcome::allow(),
-        Some(reason) => Outcome { stdout: Some(render(kind, resp, &reason)), stderr: None, exit: 0 },
+        Some(reason) => Outcome {
+            stdout: Some(render(kind, resp, &reason)),
+            stderr: None,
+            exit: 0,
+        },
     }
 }
 
 /// What to scan, or None for response types this hook doesn't handle (yet).
 fn plan(kind: Kind, resp: &Value) -> Option<Vec<Source>> {
     if let Value::String(s) = resp {
-        return Some(vec![Source::Text { label: "output", text: s.clone(), line_offset: 0 }]);
+        return Some(vec![Source::Text {
+            label: "output",
+            text: s.clone(),
+            line_offset: 0,
+        }]);
     }
     match kind {
         Kind::Bash => {
             let o = resp.as_object()?;
             let out = o.get("stdout").and_then(Value::as_str).unwrap_or("");
             let err = o.get("stderr").and_then(Value::as_str).unwrap_or("");
-            let text = if err.is_empty() { out.to_string() } else { format!("{out}\n{err}") };
-            let mut v = vec![Source::Text { label: "output", text, line_offset: 0 }];
-            if let Some(path) = o.get("persistedOutputPath").and_then(Value::as_str).filter(|s| !s.is_empty()) {
-                v.push(Source::File { label: "saved output", path: path.to_string() });
+            let text = if err.is_empty() {
+                out.to_string()
+            } else {
+                format!("{out}\n{err}")
+            };
+            let mut v = vec![Source::Text {
+                label: "output",
+                text,
+                line_offset: 0,
+            }];
+            if let Some(path) = o
+                .get("persistedOutputPath")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            {
+                v.push(Source::File {
+                    label: "saved output",
+                    path: path.to_string(),
+                });
             }
             Some(v)
         }
@@ -148,12 +194,20 @@ fn plan(kind: Kind, resp: &Value) -> Option<Vec<Source>> {
             let f = resp.get("file")?;
             let content = f.get("content")?.as_str()?;
             let start = f.get("startLine").and_then(Value::as_u64).unwrap_or(1).max(1) as usize;
-            Some(vec![Source::Text { label: "file", text: content.to_string(), line_offset: start - 1 }])
+            Some(vec![Source::Text {
+                label: "file",
+                text: content.to_string(),
+                line_offset: start - 1,
+            }])
         }
         Kind::Mcp => {
             let mut t = String::new();
             flatten(resp, None, &mut t);
-            Some(vec![Source::Text { label: "result", text: t, line_offset: 0 }])
+            Some(vec![Source::Text {
+                label: "result",
+                text: t,
+                line_offset: 0,
+            }])
         }
     }
 }
@@ -196,9 +250,10 @@ fn verdict(sources: Vec<Source>, st: Settings) -> Option<String> {
     match rx.recv_timeout(st.deadline) {
         Ok(Ok(found)) => found,
         Ok(Err(e)) => Some(format!("phi-hook could not scan it ({e}); withheld (fail closed)")),
-        Err(RecvTimeoutError::Timeout) => {
-            Some(format!("scan did not finish within {} ms; withheld (fail closed)", st.deadline.as_millis()))
-        }
+        Err(RecvTimeoutError::Timeout) => Some(format!(
+            "scan did not finish within {} ms; withheld (fail closed)",
+            st.deadline.as_millis()
+        )),
         Err(RecvTimeoutError::Disconnected) => Some("phi-hook internal error; withheld (fail closed)".into()),
     }
 }
@@ -208,7 +263,15 @@ fn scan_sources(sources: &[Source], cfg: Result<Config, String>, floor: Severity
     let sc = Scanner::new(&cfg)?;
     for s in sources {
         let (label, rep, off) = match s {
-            Source::Text { label, text, line_offset } => (*label, sc.scan(text, floor, MAX_LINES_SHOWN, Some(STOP_AFTER)), *line_offset),
+            Source::Text {
+                label,
+                text,
+                line_offset,
+            } => (
+                *label,
+                sc.scan(text, floor, MAX_LINES_SHOWN, Some(STOP_AFTER)),
+                *line_offset,
+            ),
             Source::File { label, path } => {
                 let text = read_saved(path)?;
                 (*label, sc.scan(&text, floor, MAX_LINES_SHOWN, Some(STOP_AFTER)), 0)
@@ -323,7 +386,11 @@ mod tests {
     const SECRETS: &[&str] = &["1234567", "AB12345", "01/02/1990", "123-45-6789"];
 
     fn st() -> Settings {
-        Settings { floor: Severity::Medium, deadline: Duration::from_secs(10), config: Ok(Config::default()) }
+        Settings {
+            floor: Severity::Medium,
+            deadline: Duration::from_secs(10),
+            config: Ok(Config::default()),
+        }
     }
 
     fn post(tool: &str, resp: Value) -> String {
@@ -384,7 +451,12 @@ mod tests {
         r["persistedOutputSize"] = json!(body.len());
         let v = run_ok(&post("Bash", r), st()).unwrap();
         let u = updated(&v);
-        assert!(u["stdout"].as_str().unwrap().contains("saved output: label+value:patient x1 (lines 2)"));
+        assert!(
+            u["stdout"]
+                .as_str()
+                .unwrap()
+                .contains("saved output: label+value:patient x1 (lines 2)")
+        );
         assert_eq!(u["persistedOutputPath"], WITHHELD);
         assert_eq!(u["persistedOutputSize"], body.len());
         assert!(!v.to_string().contains(p), "path leaked");
@@ -459,7 +531,8 @@ mod tests {
         let p = json!({"hook_event_name": "UserPromptSubmit", "prompt": "MRN: 1234567"}).to_string();
         assert!(run_ok(&p, st()).is_none());
         assert!(run_ok(&post("Write", json!({"content": "MRN: 1234567"})), st()).is_none());
-        let pre = json!({"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": "ls"}}).to_string();
+        let pre =
+            json!({"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": "ls"}}).to_string();
         assert!(run_ok(&pre, st()).is_none());
     }
 
@@ -472,14 +545,20 @@ mod tests {
 
     #[test]
     fn config_error_fails_closed() {
-        let s = Settings { config: Err("bad toml".into()), ..st() };
+        let s = Settings {
+            config: Err("bad toml".into()),
+            ..st()
+        };
         let v = run_ok(&post("Bash", bash("clean\n", "")), s).unwrap();
         assert!(updated(&v)["stdout"].as_str().unwrap().contains("config error"));
     }
 
     #[test]
     fn deadline_fails_closed() {
-        let s = Settings { deadline: Duration::ZERO, ..st() };
+        let s = Settings {
+            deadline: Duration::ZERO,
+            ..st()
+        };
         let v = run_ok(&post("Bash", bash(&"Patient ID none\n".repeat(200_000), "")), s).unwrap();
         assert!(updated(&v)["stdout"].as_str().unwrap().contains("did not finish"));
     }
@@ -487,7 +566,10 @@ mod tests {
     #[test]
     fn severity_floor_respected() {
         assert!(run_ok(&post("Bash", bash("contact: a.b@example.com\n", "")), st()).is_none());
-        let low = Settings { floor: Severity::Low, ..st() };
+        let low = Settings {
+            floor: Severity::Low,
+            ..st()
+        };
         assert!(run_ok(&post("Bash", bash("contact: a.b@example.com\n", "")), low).is_some());
     }
 }

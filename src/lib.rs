@@ -61,15 +61,57 @@ fn ws() -> String {
 fn builtin_labels() -> Vec<(&'static str, String, &'static [&'static str])> {
     let s = sep();
     vec![
-        ("mrn", format!(r"(?:mrn|med(?:ical)?{s}rec(?:ord)?{s}(?:num(?:ber)?|no|n[o\x{{b0}}]|#|id)?)"), &["mrn", "rec"]),
-        ("patient", format!(r"(?:pat(?:ient)?{s}(?:name|first|last|id|num(?:ber)?|no|#|encounter(?:{s}id)?|acct|account)|patencounterid|pt{s}(?:name|id))"), &["pat", "pt"]),
-        ("dob", format!(r"(?:dob|d\.o\.b\.?|date{s}of{s}birth|birth{s}date|birthdate)"), &["dob", "d.o.b", "birth"]),
-        ("ssn", format!(r"(?:ssn|social{s}security(?:{s}(?:num(?:ber)?|no|#))?)"), &["ssn", "social"]),
-        ("case", format!(r"(?:case{s}(?:id|num(?:ber)?|no|#)|surg(?:ical)?{s}case{s}(?:id|num(?:ber)?|no|#))"), &["case"]),
-        ("encounter", format!(r"(?:encounter{s}(?:id|num(?:ber)?|no|#)|visit{s}(?:id|num(?:ber)?)|fin{s}(?:num(?:ber)?|#))"), &["encounter", "visit", "fin"]),
-        ("admit", format!(r"(?:admit(?:ted)?{s}date|admission{s}date|discharge{s}date|date{s}of{s}service|dos)"), &["admi", "discharge", "service", "dos"]),
-        ("diagnosis", format!(r"(?:diagnosis{s}(?:code|cd|desc(?:ription)?)|dx{s}(?:code|cd)|icd{s}(?:10|9)(?:{s}(?:code|cm|pcs))?|primary{s}(?:dx|diagnosis))"), &["diagnosis", "dx", "icd"]),
-        ("insurance", format!(r"(?:insurance{s}(?:id|num(?:ber)?)|policy{s}(?:num(?:ber)?|#)|subscriber{s}id|medicaid{s}id|medicare{s}(?:id|num(?:ber)?|mbi)|hicn)"), &["insurance", "policy", "subscriber", "medicaid", "medicare", "hicn"]),
+        (
+            "mrn",
+            format!(r"(?:mrn|med(?:ical)?{s}rec(?:ord)?{s}(?:num(?:ber)?|no|n[o\x{{b0}}]|#|id)?)"),
+            &["mrn", "rec"],
+        ),
+        (
+            "patient",
+            format!(
+                r"(?:pat(?:ient)?{s}(?:name|first|last|id|num(?:ber)?|no|#|encounter(?:{s}id)?|acct|account)|patencounterid|pt{s}(?:name|id))"
+            ),
+            &["pat", "pt"],
+        ),
+        (
+            "dob",
+            format!(r"(?:dob|d\.o\.b\.?|date{s}of{s}birth|birth{s}date|birthdate)"),
+            &["dob", "d.o.b", "birth"],
+        ),
+        (
+            "ssn",
+            format!(r"(?:ssn|social{s}security(?:{s}(?:num(?:ber)?|no|#))?)"),
+            &["ssn", "social"],
+        ),
+        (
+            "case",
+            format!(r"(?:case{s}(?:id|num(?:ber)?|no|#)|surg(?:ical)?{s}case{s}(?:id|num(?:ber)?|no|#))"),
+            &["case"],
+        ),
+        (
+            "encounter",
+            format!(r"(?:encounter{s}(?:id|num(?:ber)?|no|#)|visit{s}(?:id|num(?:ber)?)|fin{s}(?:num(?:ber)?|#))"),
+            &["encounter", "visit", "fin"],
+        ),
+        (
+            "admit",
+            format!(r"(?:admit(?:ted)?{s}date|admission{s}date|discharge{s}date|date{s}of{s}service|dos)"),
+            &["admi", "discharge", "service", "dos"],
+        ),
+        (
+            "diagnosis",
+            format!(
+                r"(?:diagnosis{s}(?:code|cd|desc(?:ription)?)|dx{s}(?:code|cd)|icd{s}(?:10|9)(?:{s}(?:code|cm|pcs))?|primary{s}(?:dx|diagnosis))"
+            ),
+            &["diagnosis", "dx", "icd"],
+        ),
+        (
+            "insurance",
+            format!(
+                r"(?:insurance{s}(?:id|num(?:ber)?)|policy{s}(?:num(?:ber)?|#)|subscriber{s}id|medicaid{s}id|medicare{s}(?:id|num(?:ber)?|mbi)|hicn)"
+            ),
+            &["insurance", "policy", "subscriber", "medicaid", "medicare", "hicn"],
+        ),
     ]
 }
 
@@ -98,7 +140,8 @@ impl Config {
         if let Some(l) = v.get("labels") {
             let t = l.as_table().ok_or("labels must be a table")?;
             for (k, x) in t {
-                c.labels.push((k.clone(), x.as_str().ok_or("label values must be strings")?.to_string()));
+                c.labels
+                    .push((k.clone(), x.as_str().ok_or("label values must be strings")?.to_string()));
             }
         }
         Ok(c)
@@ -160,7 +203,7 @@ pub struct Scanner {
     rules: Vec<Rule>,
     tags: Vec<Tag>,
     ac: AhoCorasick,
-    ac_tag: Vec<usize>,           // aho-corasick pattern id -> tag
+    ac_tag: Vec<usize>,          // aho-corasick pattern id -> tag
     cores: Vec<(CoreRx, usize)>, // core regex -> tag
 }
 
@@ -235,13 +278,16 @@ pub fn py_word_compat(p: &str) -> String {
     out
 }
 
+/// A label family's name and its prefilter keywords (None for config families, which are prefiltered as cores).
+type FamilyKeywords = (String, Option<Vec<String>>);
+
 impl Scanner {
     pub fn specs(cfg: &Config) -> Vec<Spec> {
         Self::build_specs(cfg).0
     }
 
     /// (specs in reference order, per-family (name, keywords or None for config families))
-    fn build_specs(cfg: &Config) -> (Vec<Spec>, Vec<(String, Option<Vec<String>>)>) {
+    fn build_specs(cfg: &Config) -> (Vec<Spec>, Vec<FamilyKeywords>) {
         let mut fams: Vec<(String, String, Option<Vec<String>>)> = builtin_labels()
             .into_iter()
             .map(|(n, f, k)| (n.to_string(), f, Some(k.iter().map(|s| s.to_string()).collect())))
@@ -259,20 +305,55 @@ impl Scanner {
         let value = r"[A-Za-z]{0,3}\d[\w\-/]{2,}";
         let mut specs = Vec::new();
         for (n, frag, _) in &fams {
-            specs.push(Spec { name: format!("label+value:{n}"), severity: Severity::High, pattern: format!("{B}{frag}{E}{}{value}", val()), ci: true });
-            specs.push(Spec { name: format!("label:{n}"), severity: Severity::Medium, pattern: format!("{B}{frag}{E}"), ci: true });
+            specs.push(Spec {
+                name: format!("label+value:{n}"),
+                severity: Severity::High,
+                pattern: format!("{B}{frag}{E}{}{value}", val()),
+                ci: true,
+            });
+            specs.push(Spec {
+                name: format!("label:{n}"),
+                severity: Severity::Medium,
+                pattern: format!("{B}{frag}{E}"),
+                ci: true,
+            });
         }
-        specs.push(Spec { name: "ssn".into(), severity: Severity::High, pattern: SSN.into(), ci: false });
+        specs.push(Spec {
+            name: "ssn".into(),
+            severity: Severity::High,
+            pattern: SSN.into(),
+            ci: false,
+        });
         let marker: Vec<String> = cfg.markers.iter().map(|m| format!("(?:{m})")).collect();
         if !marker.is_empty() {
-            specs.push(Spec { name: "configured-marker".into(), severity: Severity::High, pattern: marker.join("|"), ci: true });
+            specs.push(Spec {
+                name: "configured-marker".into(),
+                severity: Severity::High,
+                pattern: marker.join("|"),
+                ci: true,
+            });
         }
         let w = ws();
         let age = format!(r"{B}(?:age[d]?{w}*[:=]?{w}*\d{{1,3}}\b|\d{{1,3}}{w}*(?:yo|y/o|year[s]?(?:{w}|-)old)\b)");
-        specs.push(Spec { name: "age-in-context".into(), severity: Severity::Medium, pattern: age, ci: true });
-        specs.push(Spec { name: "email".into(), severity: Severity::Low, pattern: EMAIL.into(), ci: false });
+        specs.push(Spec {
+            name: "age-in-context".into(),
+            severity: Severity::Medium,
+            pattern: age,
+            ci: true,
+        });
+        specs.push(Spec {
+            name: "email".into(),
+            severity: Severity::Low,
+            pattern: EMAIL.into(),
+            ci: false,
+        });
         let phone = format!(r"(?<!\d)(?:\(\d{{3}}\){w}?|\d{{3}}[\-.])\d{{3}}[\-.]\d{{4}}(?!\d)");
-        specs.push(Spec { name: "us-phone".into(), severity: Severity::Low, pattern: phone, ci: false });
+        specs.push(Spec {
+            name: "us-phone".into(),
+            severity: Severity::Low,
+            pattern: phone,
+            ci: false,
+        });
         let famkw = fams.into_iter().map(|(n, _, k)| (n, k)).collect();
         (specs, famkw)
     }
@@ -281,8 +362,16 @@ impl Scanner {
         let (specs, famkw) = Self::build_specs(cfg);
         let mut rules = Vec::new();
         for s in &specs {
-            let p = if s.ci { format!("(?i){}", s.pattern) } else { s.pattern.clone() };
-            rules.push(Rule { spec: s.clone(), src: p, rx: std::sync::OnceLock::new() });
+            let p = if s.ci {
+                format!("(?i){}", s.pattern)
+            } else {
+                s.pattern.clone()
+            };
+            rules.push(Rule {
+                spec: s.clone(),
+                src: p,
+                rx: std::sync::OnceLock::new(),
+            });
         }
         let idx = |name: &str| specs.iter().position(|s| s.name == name);
         let mut tags = Vec::new();
@@ -292,7 +381,12 @@ impl Scanner {
         let mut extra_frags = Vec::new();
         for (n, kws) in &famkw {
             let t = tags.len();
-            tags.push(Tag { rules: [idx(&format!("label+value:{n}")), idx(&format!("label:{n}"))].into_iter().flatten().collect() });
+            tags.push(Tag {
+                rules: [idx(&format!("label+value:{n}")), idx(&format!("label:{n}"))]
+                    .into_iter()
+                    .flatten()
+                    .collect(),
+            });
             match kws {
                 Some(k) => {
                     for kw in k {
@@ -305,13 +399,20 @@ impl Scanner {
         }
         // config / overridden families: no keywords, so the family's own label regex is the prefilter
         let frag_of = |n: &str| -> String {
-            cfg.labels.iter().rev().find(|(k, _)| k == n).map(|(_, v)| v.clone()).unwrap_or_default()
+            cfg.labels
+                .iter()
+                .rev()
+                .find(|(k, _)| k == n)
+                .map(|(_, v)| v.clone())
+                .unwrap_or_default()
         };
         for (n, t) in extra_frags {
             cores.push((CoreRx::Fancy(fancy(&format!("(?i){B}(?:{}){E}", frag_of(&n)))?), t));
         }
         let t = tags.len();
-        tags.push(Tag { rules: idx("ssn").into_iter().collect() });
+        tags.push(Tag {
+            rules: idx("ssn").into_iter().collect(),
+        });
         cores.push((CoreRx::Plain(Regex::new(SSN_CORE).unwrap()), t));
         if let Some(i) = idx("configured-marker") {
             let t = tags.len();
@@ -319,24 +420,36 @@ impl Scanner {
             cores.push((CoreRx::Fancy(fancy(&format!("(?i){}", specs[i].pattern))?), t));
         }
         let t = tags.len();
-        tags.push(Tag { rules: idx("age-in-context").into_iter().collect() });
+        tags.push(Tag {
+            rules: idx("age-in-context").into_iter().collect(),
+        });
         for kw in AGE_KEYWORDS {
             kw_pats.push(kw.to_string());
             ac_tag.push(t);
         }
         let t = tags.len();
-        tags.push(Tag { rules: idx("email").into_iter().collect() });
+        tags.push(Tag {
+            rules: idx("email").into_iter().collect(),
+        });
         kw_pats.push("@".into());
         ac_tag.push(t);
         let t = tags.len();
-        tags.push(Tag { rules: idx("us-phone").into_iter().collect() });
+        tags.push(Tag {
+            rules: idx("us-phone").into_iter().collect(),
+        });
         cores.push((CoreRx::Plain(Regex::new(PHONE_CORE).unwrap()), t));
         let ac = AhoCorasickBuilder::new()
             .ascii_case_insensitive(true)
             .match_kind(MatchKind::Standard)
             .build(&kw_pats)
             .map_err(|e| e.to_string())?;
-        Ok(Scanner { rules, tags, ac, ac_tag, cores })
+        Ok(Scanner {
+            rules,
+            tags,
+            ac,
+            ac_tag,
+            cores,
+        })
     }
 
     /// Scan `text`. Rules below `floor` are ignored. `max_lines`: line numbers kept per rule. `stop_after`: stop once
@@ -345,7 +458,11 @@ impl Scanner {
         let folded = fold4(text);
         let ci_text: &str = folded.as_deref().unwrap_or(text);
         let lines_ci = split_lines(ci_text);
-        let lines_cs = if folded.is_some() { split_lines(text) } else { lines_ci.clone() };
+        let lines_cs = if folded.is_some() {
+            split_lines(text)
+        } else {
+            lines_ci.clone()
+        };
         let ci_starts: Vec<usize> = lines_ci.iter().map(|l| l.0).collect();
         let active: Vec<bool> = self.rules.iter().map(|r| r.spec.severity >= floor).collect();
         let tag_live: Vec<bool> = self.tags.iter().map(|t| t.rules.iter().any(|&i| active[i])).collect();
@@ -419,17 +536,25 @@ impl Scanner {
             }
             if hit_line {
                 rep.lines_confirmed += 1;
-                if let Some(n) = stop_after {
-                    if rep.lines_confirmed >= n {
-                        rep.truncated = i < cand.len();
-                        break;
-                    }
+                if let Some(n) = stop_after
+                    && rep.lines_confirmed >= n
+                {
+                    rep.truncated = i < cand.len();
+                    break;
                 }
             }
         }
         for r in order {
             let s = &self.rules[r].spec;
-            rep.hits.insert(s.name.clone(), Hit { rule: s.name.clone(), severity: s.severity, count: counts[r], lines: std::mem::take(&mut lines[r]) });
+            rep.hits.insert(
+                s.name.clone(),
+                Hit {
+                    rule: s.name.clone(),
+                    severity: s.severity,
+                    count: counts[r],
+                    lines: std::mem::take(&mut lines[r]),
+                },
+            );
         }
         rep
     }
@@ -478,15 +603,18 @@ pub fn split_lines(text: &str) -> Vec<(usize, usize)> {
     } else {
         let mut it = text.char_indices().peekable();
         while let Some((i, c)) = it.next() {
-            let brk = matches!(c, '\n' | '\r' | '\u{0b}' | '\u{0c}' | '\u{1c}' | '\u{1d}' | '\u{1e}' | '\u{85}' | '\u{2028}' | '\u{2029}');
+            let brk = matches!(
+                c,
+                '\n' | '\r' | '\u{0b}' | '\u{0c}' | '\u{1c}' | '\u{1d}' | '\u{1e}' | '\u{85}' | '\u{2028}' | '\u{2029}'
+            );
             if brk {
                 out.push((start, i));
                 let mut next = i + c.len_utf8();
-                if c == '\r' {
-                    if let Some(&(j, '\n')) = it.peek() {
-                        it.next();
-                        next = j + 1;
-                    }
+                if c == '\r'
+                    && let Some(&(j, '\n')) = it.peek()
+                {
+                    it.next();
+                    next = j + 1;
                 }
                 start = next;
             }
@@ -506,7 +634,10 @@ mod tests {
 
     #[test]
     fn every_rule_compiles() {
-        let cfg = Config { markers: vec![r"zz_\w+".into()], labels: vec![("acct".into(), "acct[_ ]?no".into())] };
+        let cfg = Config {
+            markers: vec![r"zz_\w+".into()],
+            labels: vec![("acct".into(), "acct[_ ]?no".into())],
+        };
         let s = Scanner::new(&cfg).unwrap();
         for r in &s.rules {
             let _ = r.rx();
@@ -515,7 +646,12 @@ mod tests {
 
     #[test]
     fn clean_text_is_clean() {
-        let r = sc().scan("po_number,item_id,vendor_item,qty,unit_price\n1,2,3,4,5\n", Severity::Low, 20, None);
+        let r = sc().scan(
+            "po_number,item_id,vendor_item,qty,unit_price\n1,2,3,4,5\n",
+            Severity::Low,
+            20,
+            None,
+        );
         assert!(r.hits.is_empty(), "{:?}", r.hits);
     }
 

@@ -15,7 +15,9 @@ use std::io::Read;
 use std::process::ExitCode;
 
 fn usage() -> ExitCode {
-    eprintln!("usage: phi-hook scan [--json] [--min-severity S] [--config F] [--stop-after N] PATH...\n       phi-hook specs [--config F]\n       phi-hook hook   (JSON on stdin)");
+    eprintln!(
+        "usage: phi-hook scan [--json] [--min-severity S] [--config F] [--stop-after N] PATH...\n       phi-hook specs [--config F]\n       phi-hook hook   (JSON on stdin)"
+    );
     ExitCode::from(2)
 }
 
@@ -119,10 +121,21 @@ fn main() -> ExitCode {
             } else {
                 for (p, h) in &report {
                     let lines: Vec<String> = h.lines.iter().map(|l| l.to_string()).collect();
-                    println!("{:6} {:28} x{:<5} {} lines {}", h.severity.as_str(), h.rule, h.count, p, lines.join(","));
+                    println!(
+                        "{:6} {:28} x{:<5} {} lines {}",
+                        h.severity.as_str(),
+                        h.rule,
+                        h.count,
+                        p,
+                        lines.join(",")
+                    );
                 }
             }
-            if report.is_empty() { ExitCode::SUCCESS } else { ExitCode::from(1) }
+            if report.is_empty() {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::from(1)
+            }
         }
         _ => usage(),
     }

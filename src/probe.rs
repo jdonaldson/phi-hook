@@ -47,7 +47,16 @@ fn replace_strings(v: &Value) -> Value {
         Value::Array(a) => Value::Array(a.iter().map(replace_strings).collect()),
         Value::Object(o) => Value::Object(
             o.iter()
-                .map(|(k, x)| (k.clone(), if KEEP.contains(&k.as_str()) { x.clone() } else { replace_strings(x) }))
+                .map(|(k, x)| {
+                    (
+                        k.clone(),
+                        if KEEP.contains(&k.as_str()) {
+                            x.clone()
+                        } else {
+                            replace_strings(x)
+                        },
+                    )
+                })
                 .collect(),
         ),
         other => other.clone(),
@@ -81,32 +90,42 @@ pub fn run(log: &str) -> i32 {
     let resp = inp.get("tool_response");
     let mut action = "none";
     let mut out: Option<Value> = None;
-    if event == "PostToolUse" {
-        if let Some(r) = resp {
-            if sentinel == "A" {
-                out = Some(json!({"hookSpecificOutput": {"hookEventName": "PostToolUse", "updatedToolOutput": replace_strings(r)}}));
-                action = "replaced-via-updatedToolOutput";
-            } else if sentinel == "B" && tool.starts_with("mcp__") {
-                out = Some(json!({"hookSpecificOutput": {"hookEventName": "PostToolUse", "updatedMCPToolOutput": replace_strings(r)}}));
-                action = "replaced-via-updatedMCPToolOutput";
-            }
+    if event == "PostToolUse"
+        && let Some(r) = resp
+    {
+        if sentinel == "A" {
+            out = Some(
+                json!({"hookSpecificOutput": {"hookEventName": "PostToolUse", "updatedToolOutput": replace_strings(r)}}),
+            );
+            action = "replaced-via-updatedToolOutput";
+        } else if sentinel == "B" && tool.starts_with("mcp__") {
+            out = Some(
+                json!({"hookSpecificOutput": {"hookEventName": "PostToolUse", "updatedMCPToolOutput": replace_strings(r)}}),
+            );
+            action = "replaced-via-updatedMCPToolOutput";
         }
     }
-    let mut keys: Vec<&str> = inp.as_object().map(|o| o.keys().map(String::as_str).collect()).unwrap_or_default();
+    let mut keys: Vec<&str> = inp
+        .as_object()
+        .map(|o| o.keys().map(String::as_str).collect())
+        .unwrap_or_default();
     keys.sort();
-    append(log, &json!({
-        "ts": std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0),
-        "event": event,
-        "tool": tool,
-        "payload_keys": keys,
-        "payload_bytes": raw.len(),
-        "tool_input_shape": inp.get("tool_input").map(|v| shape(v, 0)),
-        "tool_response_shape": resp.map(|v| shape(v, 0)),
-        "prompt_len": inp.get("prompt").and_then(Value::as_str).map(str::len),
-        "sentinel": sentinel,
-        "canary_present": has(CANARY),
-        "action": action,
-    }));
+    append(
+        log,
+        &json!({
+            "ts": std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0),
+            "event": event,
+            "tool": tool,
+            "payload_keys": keys,
+            "payload_bytes": raw.len(),
+            "tool_input_shape": inp.get("tool_input").map(|v| shape(v, 0)),
+            "tool_response_shape": resp.map(|v| shape(v, 0)),
+            "prompt_len": inp.get("prompt").and_then(Value::as_str).map(str::len),
+            "sentinel": sentinel,
+            "canary_present": has(CANARY),
+            "action": action,
+        }),
+    );
     if let Some(o) = out {
         let _ = std::io::stdout().write_all(o.to_string().as_bytes());
     }
