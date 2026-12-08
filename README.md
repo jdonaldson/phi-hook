@@ -92,6 +92,10 @@ and outbound tools. For tool output it *flags* the result after the data is alre
 output, so the model only ever gets a value-free report. No code is shared. Measured comparison:
 `bench/phi-gate-vs-phi-guard-comparison-2026-12-05.md`.
 
+Seven other Claude Code hooks (phi-gate and six secret/PII guards) measured side by side as black boxes, on three
+corpora that each flatter a different tool: `bench/claude-code-phi-pii-hooks-compared-2026-12-08.md`. Short version:
+PHI and secrets are different jobs. Pair phi-hook with a secret redactor rather than choosing between them.
+
 ## AI assistance
 
 Written with Claude (Anthropic) via Claude Code, reviewed by the maintainer.
