@@ -109,6 +109,30 @@ Withheld calls cost ~12–15 ms in every corpus (rule regexes compile lazily on 
 passed calls stay at ~3.7 ms. Not covered: globs and `$VAR` paths (not expanded), files without a header row, a
 `cd` into an unknown directory, and `awk` scripts that aggregate (withheld even though they print a sum).
 
+## Update: path taint (corpus E)
+
+What a header lookup cannot see: a derived file with no header (`tail -n +2 cases.csv > rows.csv`, then
+`head rows.csv`), a copy or move of one, and a file whose labels sit below line 1 (a report with a labelled table
+under a preamble). phi-hook now keeps per-session path taint (`src/taint.rs`): once an output is withheld, the files
+its rows came from stay withheld if their own header or content has a hit, and files written from a tainted or
+PHI-headed source (`>`, `>>`, `tee`, `cp`, `mv`) are tainted too. State is path hashes only, one file per session.
+
+**E, two-step sessions** (420 scored calls): `setup` commands run for real and go to the hook first, then the scored
+command. Positives: derived rows, derived cut/sort, a copy of derived rows, a slice of a report after a full view of
+it. Negatives: the same moves on purchasing data, a count derived from the PHI file (`grep -c > n.txt`), and a clean
+file printed in the same withheld output as a PHI one.
+
+| | E recall | E FP | A / B / C / D | p50 ms, passed / withheld by taint |
+|---|---|---|---|---|
+| phi-hook with header lookup only (`eb37ce0`) | 0.00 | 0.00 | 0.54 / 0.38 / 0.08 / 1.00 | 3.8 / n.a. |
+| phi-hook with path taint | **1.00** | **0.00** | identical | 3.8 / 3.9 |
+| every other tool | 0.00–0.01 | 0.00 | | |
+
+A taint hit skips the scan, so it costs no more than a pass. Marking can cost a full read of a withheld source file
+(capped at 64 MiB) to check that it really holds PHI; that happens only on calls that are already withheld. Not
+covered: paths through `$VAR` / `$(...)`, writes by programs the reader does not model (`python x.py > out` is
+modelled only as a redirect of a non-row-passing command, so `out` is not tainted), and anything across sessions.
+
 ## Caveats
 
 - Corpus A was written by phi-hook's author around phi-hook's labels; B was written from phi-gate's README. Read

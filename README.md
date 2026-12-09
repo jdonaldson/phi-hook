@@ -28,6 +28,11 @@ through config if your data needs them.
 The hook reads line 1 of the files those rows come from (and of a Read page past line 1) and withholds on a PHI header.
 Counts (`| wc -l`, `grep -c`) pass.
 
+**Path taint:** once an output is withheld, the files it came from stay withheld for the rest of the session, and so
+do files made from them (`tail -n +2 cases.csv > rows.csv`, `tee`, `cp`, `mv`). This catches derived files with no
+header and files whose labels sit below line 1. State is one file per session under `~/.cache/phi-hook/sessions/`
+holding path hashes only (no names, no contents); files older than 7 days are pruned.
+
 **What it can't see:** an unlabeled MRN is just a number; headerless/positional columns defeat label rules; names
 without a label. It narrows risk; it does not make data safe. See the bake-off for measured numbers.
 
@@ -57,6 +62,8 @@ Output is rule, severity, count and line numbers. Never the matched text: a mask
   isn't documented, and a mismatched replacement falls back to the original).
 - **Fails closed:** a scanner error withholds the output / denies the read.
 - `PHI_HOOK_MIN_SEVERITY` (default `medium`).
+- `PHI_HOOK_STATE_DIR`: where path taint keeps session state (default `$XDG_CACHE_HOME/phi-hook`, else
+  `~/.cache/phi-hook`; set it empty to turn taint off).
 
 ### Org-specific config (kept out of this repo)
 

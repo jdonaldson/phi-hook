@@ -10,6 +10,7 @@
 mod hook;
 mod peek;
 mod probe;
+mod taint;
 
 use phi_hook::{Config, Scanner, Severity};
 use std::io::Read;

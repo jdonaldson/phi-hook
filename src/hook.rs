@@ -20,12 +20,20 @@
 //! Fails CLOSED on these events: config error, unreadable saved file, scan error, panic, or a scan past the deadline
 //! (Claude Code lets the output through when a hook times out) all withhold. Other events/tools: exit 0, no output.
 //!
+//! Path taint (src/taint.rs): once an output is withheld, the files its rows came from (those whose own header or
+//! content has a hit) stay withheld for the rest of the session, and so do files derived from a tainted or
+//! PHI-headed file (`> f`, `tee`, `cp`, `mv`). Per-session state holds path hashes only; best effort.
+//!
 //! Env: PHI_HOOK_MIN_SEVERITY (low|medium|high, default medium; unparseable = low), PHI_HOOK_DEADLINE_MS (default
-//! 20000), config via Config::discover.
+//! 20000), PHI_HOOK_STATE_DIR (taint state; default $XDG_CACHE_HOME/phi-hook or ~/.cache/phi-hook; empty = taint
+//! off), config via Config::discover.
 
+use crate::taint::{self, Taint};
 use phi_hook::{Config, Report, Scanner, Severity};
 use serde_json::{Value, json};
+use std::collections::HashSet;
 use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::Duration;
 
@@ -36,6 +44,7 @@ const MAX_LINES_SHOWN: usize = 10;
 /// not text: not scanned, left as is.
 const KEEP: &[&str] = &["type", "mimeType", "data"];
 const WITHHELD: &str = "[phi-hook: withheld]";
+const TAINTED: &str = "an earlier output from a file these rows come from was withheld in this session (path taint)";
 const CONTEXT: &str = "phi-hook replaced this tool output (possible PHI). Do not try to recover the values \
                        (re-reading, saved output files, other tools); use aggregates or ask the user.";
 
@@ -58,7 +67,7 @@ enum Source {
     },
     /// Line 1 of a file whose rows reached the output without it (src/peek.rs). Best effort: unreadable = skipped.
     Header {
-        path: std::path::PathBuf,
+        path: PathBuf,
     },
 }
 
@@ -66,6 +75,8 @@ pub struct Settings {
     pub floor: Severity,
     pub deadline: Duration,
     pub config: Result<Config, String>,
+    /// where path taint keeps per-session state (src/taint.rs); None = taint off
+    pub state_dir: Option<PathBuf>,
 }
 
 impl Settings {
@@ -83,7 +94,21 @@ impl Settings {
             floor,
             deadline,
             config: Config::discover(None),
+            state_dir: state_dir_from_env(),
         }
+    }
+}
+
+/// PHI_HOOK_STATE_DIR (empty = taint off), else $XDG_CACHE_HOME/phi-hook, else ~/.cache/phi-hook.
+fn state_dir_from_env() -> Option<PathBuf> {
+    match std::env::var_os("PHI_HOOK_STATE_DIR") {
+        Some(d) if d.is_empty() => None,
+        Some(d) => Some(PathBuf::from(d)),
+        None => std::env::var_os("XDG_CACHE_HOME")
+            .filter(|d| !d.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))
+            .map(|d| d.join("phi-hook")),
     }
 }
 
@@ -149,10 +174,15 @@ pub fn handle(raw: &str, st: Settings) -> Outcome {
     };
     let input = p.get("tool_input").unwrap_or(&Value::Null);
     let cwd = p.get("cwd").and_then(Value::as_str);
-    let Some(sources) = plan(kind, resp, input, cwd) else {
+    let paths = paths_of(kind, resp, input, cwd);
+    let Some(sources) = plan(kind, resp, &paths) else {
         return Outcome::allow();
     };
-    match verdict(sources, st) {
+    let mut taint = Taint::open(st.state_dir.as_deref(), p.get("session_id").and_then(Value::as_str));
+    let tainted = paths.rows.iter().any(|f| taint.contains(f));
+    let (reason, marks) = verdict(kind, sources, paths, tainted, taint.keys().clone(), st);
+    taint.mark(&marks);
+    match reason {
         None => Outcome::allow(),
         Some(reason) => Outcome {
             stdout: Some(render(kind, resp, &reason)),
@@ -162,9 +192,60 @@ pub fn handle(raw: &str, st: Settings) -> Outcome {
     }
 }
 
+/// Files behind this event, for the header lookup and path taint.
+#[derive(Default)]
+struct Paths {
+    /// files whose rows are in the output (Bash, only when it printed something) or the file a Read paged
+    rows: Vec<PathBuf>,
+    /// a Read page that starts past line 1 (its header is not in the content)
+    read_past_line_1: bool,
+    /// (files whose rows went in, files written from them): redirects, tee, cp, mv
+    derived: Vec<(Vec<PathBuf>, Vec<PathBuf>)>,
+}
+
+fn paths_of(kind: Kind, resp: &Value, input: &Value, cwd: Option<&str>) -> Paths {
+    match kind {
+        Kind::Bash => {
+            let Some(cmd) = input.get("command").and_then(Value::as_str) else {
+                return Paths::default();
+            };
+            let home = std::env::var_os("HOME").map(PathBuf::from);
+            let f = crate::peek::flow(cmd, cwd.map(Path::new), home.as_deref());
+            let printed = match resp {
+                Value::String(s) => !s.trim().is_empty(),
+                _ => ["stdout", "stderr"].iter().any(|k| {
+                    resp.get(k)
+                        .and_then(Value::as_str)
+                        .is_some_and(|s| !s.trim().is_empty())
+                }),
+            };
+            Paths {
+                rows: if printed { f.rows } else { vec![] },
+                read_past_line_1: false,
+                derived: f.derived,
+            }
+        }
+        Kind::Read => {
+            let f = resp.get("file");
+            let content = f.and_then(|f| f.get("content")).and_then(Value::as_str).unwrap_or("");
+            let path = f.and_then(|f| f.get("filePath")).and_then(Value::as_str);
+            let start = f.and_then(|f| f.get("startLine")).and_then(Value::as_u64).unwrap_or(1);
+            match path {
+                Some(p) if !content.trim().is_empty() => Paths {
+                    rows: vec![PathBuf::from(p)],
+                    read_past_line_1: start > 1,
+                    derived: vec![],
+                },
+                _ => Paths::default(),
+            }
+        }
+        Kind::Mcp => Paths::default(),
+    }
+}
+
 /// What to scan, or None for response types this hook doesn't handle (yet). Output first, then the headers of files
 /// the output came from (a peek that skipped line 1 carries no labels of its own).
-fn plan(kind: Kind, resp: &Value, input: &Value, cwd: Option<&str>) -> Option<Vec<Source>> {
+fn plan(kind: Kind, resp: &Value, paths: &Paths) -> Option<Vec<Source>> {
     if let Value::String(s) = resp {
         return Some(vec![Source::Text {
             label: "output",
@@ -182,7 +263,6 @@ fn plan(kind: Kind, resp: &Value, input: &Value, cwd: Option<&str>) -> Option<Ve
             } else {
                 format!("{out}\n{err}")
             };
-            let has_rows = !text.trim().is_empty();
             let mut v = vec![Source::Text {
                 label: "output",
                 text,
@@ -198,11 +278,7 @@ fn plan(kind: Kind, resp: &Value, input: &Value, cwd: Option<&str>) -> Option<Ve
                     path: path.to_string(),
                 });
             }
-            if has_rows && let Some(cmd) = input.get("command").and_then(Value::as_str) {
-                let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
-                let files = crate::peek::header_files(cmd, cwd.map(std::path::Path::new), home.as_deref());
-                v.extend(files.into_iter().map(|path| Source::Header { path }));
-            }
+            v.extend(paths.rows.iter().map(|path| Source::Header { path: path.clone() }));
             Some(v)
         }
         Kind::Read => {
@@ -217,11 +293,8 @@ fn plan(kind: Kind, resp: &Value, input: &Value, cwd: Option<&str>) -> Option<Ve
                 text: content.to_string(),
                 line_offset: start - 1,
             }];
-            if start > 1
-                && !content.trim().is_empty()
-                && let Some(path) = f.get("filePath").and_then(Value::as_str)
-            {
-                v.push(Source::Header { path: path.into() });
+            if paths.read_past_line_1 {
+                v.extend(paths.rows.iter().map(|path| Source::Header { path: path.clone() }));
             }
             Some(v)
         }
@@ -265,27 +338,50 @@ fn flatten(v: &Value, key: Option<&str>, out: &mut String) {
     }
 }
 
-/// None = clean. Some(reason) = withhold. Runs the scan on a thread so a slow scan withholds instead of timing out.
-fn verdict(sources: Vec<Source>, st: Settings) -> Option<String> {
+/// (None = clean / Some(reason) = withhold, paths to taint). Runs on a thread so a slow scan withholds instead of
+/// timing out; a failed or late scan taints nothing.
+fn verdict(
+    kind: Kind,
+    sources: Vec<Source>,
+    paths: Paths,
+    tainted: bool,
+    known: HashSet<u64>,
+    st: Settings,
+) -> (Option<String>, Vec<PathBuf>) {
     let (tx, rx) = mpsc::channel();
     let (floor, cfg) = (st.floor, st.config);
     std::thread::spawn(move || {
-        let _ = tx.send(scan_sources(&sources, cfg, floor));
+        let run = || -> Result<(Option<String>, Vec<PathBuf>), String> {
+            let cfg = cfg.map_err(|e| format!("config error: {e}"))?;
+            let sc = Scanner::new(&cfg)?;
+            let reason = if tainted {
+                Some(TAINTED.to_string())
+            } else {
+                scan_sources(&sources, &sc, floor)?
+            };
+            let marks = taint_marks(kind, &sc, floor, reason.is_some(), &paths, &known);
+            Ok((reason, marks))
+        };
+        let _ = tx.send(run());
     });
     match rx.recv_timeout(st.deadline) {
         Ok(Ok(found)) => found,
-        Ok(Err(e)) => Some(format!("phi-hook could not scan it ({e}); withheld (fail closed)")),
-        Err(RecvTimeoutError::Timeout) => Some(format!(
-            "scan did not finish within {} ms; withheld (fail closed)",
-            st.deadline.as_millis()
-        )),
-        Err(RecvTimeoutError::Disconnected) => Some("phi-hook internal error; withheld (fail closed)".into()),
+        Ok(Err(e)) => (
+            Some(format!("phi-hook could not scan it ({e}); withheld (fail closed)")),
+            vec![],
+        ),
+        Err(RecvTimeoutError::Timeout) => (
+            Some(format!(
+                "scan did not finish within {} ms; withheld (fail closed)",
+                st.deadline.as_millis()
+            )),
+            vec![],
+        ),
+        Err(RecvTimeoutError::Disconnected) => (Some("phi-hook internal error; withheld (fail closed)".into()), vec![]),
     }
 }
 
-fn scan_sources(sources: &[Source], cfg: Result<Config, String>, floor: Severity) -> Result<Option<String>, String> {
-    let cfg = cfg.map_err(|e| format!("config error: {e}"))?;
-    let sc = Scanner::new(&cfg)?;
+fn scan_sources(sources: &[Source], sc: &Scanner, floor: Severity) -> Result<Option<String>, String> {
     for s in sources {
         let (label, rep, off) = match s {
             Source::Text {
@@ -317,6 +413,49 @@ fn scan_sources(sources: &[Source], cfg: Result<Config, String>, floor: Severity
         }
     }
     Ok(None)
+}
+
+/// Which paths to taint after this call.
+/// - Withheld Read: the paged file. Withheld Bash: each file the rows came from whose own header or content has a hit
+///   (a clean file printed next to a PHI one is not tainted).
+/// - Derived files (redirect, tee, cp, mv): tainted when a source is tainted, was just marked, or has a PHI header.
+fn taint_marks(
+    kind: Kind,
+    sc: &Scanner,
+    floor: Severity,
+    withheld: bool,
+    paths: &Paths,
+    known: &HashSet<u64>,
+) -> Vec<PathBuf> {
+    let header_hit =
+        |f: &Path| crate::peek::first_line(f).is_some_and(|l| !sc.scan(&l, floor, 1, Some(1)).hits.is_empty());
+    let content_hit = |f: &Path| {
+        std::fs::metadata(f).is_ok_and(|m| m.is_file() && m.len() <= MAX_SAVED_BYTES)
+            && std::fs::read(f).is_ok_and(|b| !sc.scan(&String::from_utf8_lossy(&b), floor, 1, Some(1)).hits.is_empty())
+    };
+    let mut marks: Vec<PathBuf> = Vec::new();
+    if withheld {
+        match kind {
+            Kind::Read => marks.extend(paths.rows.iter().cloned()),
+            Kind::Bash => marks.extend(
+                paths
+                    .rows
+                    .iter()
+                    .filter(|f| known.contains(&taint::key(f)) || header_hit(f) || content_hit(f))
+                    .cloned(),
+            ),
+            Kind::Mcp => {}
+        }
+    }
+    for (srcs, outs) in &paths.derived {
+        if srcs
+            .iter()
+            .any(|s| known.contains(&taint::key(s)) || marks.contains(s) || header_hit(s))
+        {
+            marks.extend(outs.iter().cloned());
+        }
+    }
+    marks
 }
 
 fn read_saved(path: &str) -> Result<String, String> {
@@ -425,6 +564,7 @@ mod tests {
             floor: Severity::Medium,
             deadline: Duration::from_secs(10),
             config: Ok(Config::default()),
+            state_dir: None,
         }
     }
 
@@ -521,6 +661,82 @@ mod tests {
         assert!(s.contains("header row of a file this output comes from"), "{s}");
         // page 1 carries its own header and is judged on content alone (this row has no label: passes)
         assert!(run_ok(&page(1), st()).is_none());
+    }
+
+    // ---------- path taint: several calls in one session, state in a temp dir ----------
+
+    fn st_taint(state: &std::path::Path) -> Settings {
+        Settings {
+            state_dir: Some(state.to_path_buf()),
+            ..st()
+        }
+    }
+
+    /// Run `cmd` for real in `cwd` (so derived files exist), then hand its stdout to the hook as session `sid`.
+    fn step(cmd: &str, cwd: &std::path::Path, sid: &str, state: &std::path::Path) -> Option<Value> {
+        let out = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(cmd)
+            .current_dir(cwd)
+            .output()
+            .unwrap();
+        let ev = json!({"hook_event_name": "PostToolUse", "tool_name": "Bash", "tool_input": {"command": cmd},
+                        "tool_response": bash(&String::from_utf8_lossy(&out.stdout), ""), "session_id": sid,
+                        "cwd": cwd.to_str().unwrap()});
+        run_ok(&ev.to_string(), st_taint(state))
+    }
+
+    fn withheld_by_taint(v: Option<Value>) -> bool {
+        v.is_some_and(|v| updated(&v)["stdout"].as_str().unwrap().contains("(path taint)"))
+    }
+
+    #[test]
+    fn taint_follows_derived_and_copied_files() {
+        let d = data_dir("t1");
+        let state = d.join("state");
+        // the redirect prints nothing (allowed) but taints rows.csv: its source has a PHI header
+        assert!(step("tail -n +2 cases.csv > rows.csv", &d, "s1", &state).is_none());
+        assert!(withheld_by_taint(step("head -n 1 rows.csv", &d, "s1", &state)));
+        assert!(step("cp rows.csv backup.txt", &d, "s1", &state).is_none());
+        assert!(withheld_by_taint(step("cat backup.txt", &d, "s1", &state)));
+        assert!(step("mv backup.txt moved.txt", &d, "s1", &state).is_none());
+        assert!(withheld_by_taint(step("cat moved.txt", &d, "s1", &state)));
+        // another session never saw any of it
+        assert!(step("head -n 1 rows.csv", &d, "s2", &state).is_none());
+        // purchasing rows derived the same way stay clean
+        assert!(step("tail -n +2 po.csv > po_rows.csv", &d, "s1", &state).is_none());
+        assert!(step("cat po_rows.csv", &d, "s1", &state).is_none());
+        // a count derived from the PHI file is not tainted
+        assert!(step("grep -c CABG cases.csv > n.txt", &d, "s1", &state).is_none());
+        assert!(step("cat n.txt", &d, "s1", &state).is_none());
+    }
+
+    #[test]
+    fn taint_covers_labels_past_line_1_and_spares_clean_neighbours() {
+        let d = data_dir("t2");
+        let state = d.join("state");
+        let report = format!("Weekly export\nGenerated by job 42\n\nmrn,patient_name,dob\n{ROW}{ROW}");
+        std::fs::write(d.join("report.txt"), report).unwrap();
+        // a full view is withheld by content (label on line 4); the slice after it has no label of its own
+        assert!(step("tail -n 1 report.txt", &d, "s3", &state).is_none());
+        assert!(step("cat report.txt po.csv", &d, "s3", &state).is_some());
+        assert!(withheld_by_taint(step("tail -n 1 report.txt", &d, "s3", &state)));
+        // po.csv was printed in the same withheld output but holds no PHI: not tainted
+        assert!(step("tail -n 1 po.csv", &d, "s3", &state).is_none());
+    }
+
+    #[test]
+    fn taint_off_without_state_dir_or_session() {
+        let d = data_dir("t3");
+        assert!(step("tail -n +2 cases.csv > rows.csv", &d, "s", &d.join("st")).is_none());
+        let no_session = json!({"hook_event_name": "PostToolUse", "tool_name": "Bash",
+            "tool_input": {"command": "cat rows.csv"}, "tool_response": bash(ROW, ""), "cwd": d.to_str().unwrap()});
+        assert!(run_ok(&no_session.to_string(), st_taint(&d.join("st"))).is_none());
+        let with_session = no_session.as_object().unwrap().clone();
+        let mut ev = Value::Object(with_session);
+        ev["session_id"] = json!("s");
+        assert!(run_ok(&ev.to_string(), st()).is_none()); // st(): no state dir
+        assert!(run_ok(&ev.to_string(), st_taint(&d.join("st"))).is_some());
     }
 
     #[test]
