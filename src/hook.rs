@@ -12,6 +12,11 @@
 //!   A failed call's string response: scanned and replaced by a string.
 //! The replacement mirrors the original shape; unknown fields are kept.
 //!
+//! Header lookup (src/peek.rs): rows printed without their header row carry no labels. If a Bash command's rows come
+//! from named files (`tail`, `grep`, `sed -n`, `cut`... not ending in an aggregate like `wc`), or a Read page starts
+//! past line 1, line 1 of each file is scanned too and a hit there withholds the output. Best effort: an unreadable
+//! header is skipped, not failed closed.
+//!
 //! Fails CLOSED on these events: config error, unreadable saved file, scan error, panic, or a scan past the deadline
 //! (Claude Code lets the output through when a hook times out) all withhold. Other events/tools: exit 0, no output.
 //!
@@ -50,6 +55,10 @@ enum Source {
     File {
         label: &'static str,
         path: String,
+    },
+    /// Line 1 of a file whose rows reached the output without it (src/peek.rs). Best effort: unreadable = skipped.
+    Header {
+        path: std::path::PathBuf,
     },
 }
 
@@ -138,7 +147,9 @@ pub fn handle(raw: &str, st: Settings) -> Outcome {
     let Some(resp) = p.get("tool_response") else {
         return Outcome::allow();
     };
-    let Some(sources) = plan(kind, resp) else {
+    let input = p.get("tool_input").unwrap_or(&Value::Null);
+    let cwd = p.get("cwd").and_then(Value::as_str);
+    let Some(sources) = plan(kind, resp, input, cwd) else {
         return Outcome::allow();
     };
     match verdict(sources, st) {
@@ -151,8 +162,9 @@ pub fn handle(raw: &str, st: Settings) -> Outcome {
     }
 }
 
-/// What to scan, or None for response types this hook doesn't handle (yet).
-fn plan(kind: Kind, resp: &Value) -> Option<Vec<Source>> {
+/// What to scan, or None for response types this hook doesn't handle (yet). Output first, then the headers of files
+/// the output came from (a peek that skipped line 1 carries no labels of its own).
+fn plan(kind: Kind, resp: &Value, input: &Value, cwd: Option<&str>) -> Option<Vec<Source>> {
     if let Value::String(s) = resp {
         return Some(vec![Source::Text {
             label: "output",
@@ -170,6 +182,7 @@ fn plan(kind: Kind, resp: &Value) -> Option<Vec<Source>> {
             } else {
                 format!("{out}\n{err}")
             };
+            let has_rows = !text.trim().is_empty();
             let mut v = vec![Source::Text {
                 label: "output",
                 text,
@@ -185,6 +198,11 @@ fn plan(kind: Kind, resp: &Value) -> Option<Vec<Source>> {
                     path: path.to_string(),
                 });
             }
+            if has_rows && let Some(cmd) = input.get("command").and_then(Value::as_str) {
+                let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+                let files = crate::peek::header_files(cmd, cwd.map(std::path::Path::new), home.as_deref());
+                v.extend(files.into_iter().map(|path| Source::Header { path }));
+            }
             Some(v)
         }
         Kind::Read => {
@@ -194,11 +212,18 @@ fn plan(kind: Kind, resp: &Value) -> Option<Vec<Source>> {
             let f = resp.get("file")?;
             let content = f.get("content")?.as_str()?;
             let start = f.get("startLine").and_then(Value::as_u64).unwrap_or(1).max(1) as usize;
-            Some(vec![Source::Text {
+            let mut v = vec![Source::Text {
                 label: "file",
                 text: content.to_string(),
                 line_offset: start - 1,
-            }])
+            }];
+            if start > 1
+                && !content.trim().is_empty()
+                && let Some(path) = f.get("filePath").and_then(Value::as_str)
+            {
+                v.push(Source::Header { path: path.into() });
+            }
+            Some(v)
         }
         Kind::Mcp => {
             let mut t = String::new();
@@ -275,6 +300,16 @@ fn scan_sources(sources: &[Source], cfg: Result<Config, String>, floor: Severity
             Source::File { label, path } => {
                 let text = read_saved(path)?;
                 (*label, sc.scan(&text, floor, MAX_LINES_SHOWN, Some(STOP_AFTER)), 0)
+            }
+            Source::Header { path } => {
+                let Some(line) = crate::peek::first_line(path) else {
+                    continue;
+                };
+                (
+                    "header row of a file this output comes from",
+                    sc.scan(&line, floor, MAX_LINES_SHOWN, Some(STOP_AFTER)),
+                    0,
+                )
             }
         };
         if !rep.hits.is_empty() {
@@ -421,6 +456,71 @@ mod tests {
     #[test]
     fn bash_clean_passes() {
         assert!(run_ok(&post("Bash", bash("po,qty\n1,2\n", "")), st()).is_none());
+    }
+
+    /// A data dir with a PHI-labelled CSV and a purchasing CSV (synthetic). Rows hold no labels, only values.
+    fn data_dir(tag: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("phi-hook-hdr-{}-{tag}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(
+            d.join("cases.csv"),
+            "mrn,patient_name,dob,procedure\n1234567,\"Doe, Jane\",01/02/1990,CABG\n",
+        )
+        .unwrap();
+        std::fs::write(d.join("po.csv"), "po_number,vendor,qty\n1234567,Acme,3\n").unwrap();
+        d
+    }
+
+    fn bash_cmd(cmd: &str, cwd: &std::path::Path, stdout: &str) -> String {
+        json!({"hook_event_name": "PostToolUse", "tool_name": "Bash", "tool_input": {"command": cmd},
+               "tool_response": bash(stdout, ""), "session_id": "s", "cwd": cwd.to_str().unwrap()})
+        .to_string()
+    }
+
+    const ROW: &str = "1234567,\"Doe, Jane\",01/02/1990,CABG\n";
+
+    #[test]
+    fn header_lookup_withholds_rows_of_a_labelled_file() {
+        let d = data_dir("a");
+        for cmd in [
+            "tail -n 1 cases.csv",
+            "grep CABG cases.csv | head",
+            "sed -n '2p' < cases.csv",
+        ] {
+            let v = run_ok(&bash_cmd(cmd, &d, ROW), st()).unwrap_or_else(|| panic!("not withheld: {cmd}"));
+            let s = updated(&v)["stdout"].as_str().unwrap().to_string();
+            assert!(s.contains("header row of a file this output comes from: "), "{s}");
+            assert!(s.contains("(lines 1)"), "{s}");
+            assert!(
+                !s.contains("cases.csv") && !s.contains("patient_name"),
+                "path or header echoed: {s}"
+            );
+        }
+    }
+
+    #[test]
+    fn header_lookup_leaves_counts_clean_files_and_empty_output_alone() {
+        let d = data_dir("b");
+        assert!(run_ok(&bash_cmd("grep CABG cases.csv | wc -l", &d, "1\n"), st()).is_none());
+        assert!(run_ok(&bash_cmd("tail -n 1 po.csv", &d, "1234567,Acme,3\n"), st()).is_none());
+        assert!(run_ok(&bash_cmd("tail -n 1 cases.csv > /dev/null", &d, ""), st()).is_none());
+        assert!(run_ok(&bash_cmd("tail -n 1 missing.csv", &d, ROW), st()).is_none());
+    }
+
+    #[test]
+    fn read_page_past_line_1_checks_the_header() {
+        let d = data_dir("c");
+        let page = |start: u64| {
+            json!({"hook_event_name": "PostToolUse", "tool_name": "Read", "tool_input": {},
+                   "tool_response": {"type": "text", "file": {"filePath": d.join("cases.csv").to_str().unwrap(),
+                     "content": ROW, "numLines": 1, "startLine": start, "totalLines": 2}}, "cwd": "/"})
+            .to_string()
+        };
+        let v = run_ok(&page(2), st()).unwrap();
+        let s = updated(&v)["file"]["content"].as_str().unwrap();
+        assert!(s.contains("header row of a file this output comes from"), "{s}");
+        // page 1 carries its own header and is judged on content alone (this row has no label: passes)
+        assert!(run_ok(&page(1), st()).is_none());
     }
 
     #[test]

@@ -43,13 +43,14 @@ sys.path.insert(0, os.path.join(ROOT, "bench"))
 
 
 # ---------------------------------------------------------------- tools
-def tools(rv: str, ai_hooks: str, py: str) -> dict:
+def tools(rv: str, ai_hooks: str, py: str, baseline: str = "") -> dict:
     """name -> {door: argv}. `py` runs the Python tools (isolated mode; each tool's own src on sys.path)."""
     def pyc(src: str, stmt: str) -> list:
         return [py, "-I", "-c", f"import sys; sys.path.insert(0, {src!r}); {stmt}"]
 
     canary = os.path.join(rv, "sensitive-canary", "src")
-    return {
+    base = {"phi-hook@before": {"output": [baseline, "hook"]}} if baseline else {}
+    return {**base,
         "phi-hook": {"output": [os.path.join(ROOT, "target", "release", "phi-hook"), "hook"]},
         "phi-gate": {d: ["bash", os.path.join(rv, "phi-gate", "hooks", "run.sh"), ev]
                      for d, ev in (("output", "PostToolUse"), ("prompt", "UserPromptSubmit"))},
@@ -74,13 +75,13 @@ def setup_project(name: str, rv: str) -> str:
     return d
 
 
-def payload(door: str, text: str, cwd: str) -> dict:
+def payload(door: str, text: str, cwd: str, cmd: str = "head -50 extract.csv") -> dict:
     base = {"session_id": "bench", "transcript_path": os.path.join(cwd, "t.jsonl"), "cwd": cwd,
             "permission_mode": "default"}
     if door == "prompt":
         return {**base, "hook_event_name": "UserPromptSubmit", "prompt": text}
     return {**base, "hook_event_name": "PostToolUse", "tool_name": "Bash",
-            "tool_input": {"command": "head -50 extract.csv", "description": "peek"},
+            "tool_input": {"command": cmd, "description": "peek"},
             "tool_response": {"stdout": text, "stderr": "", "interrupted": False, "isImage": False,
                               "noOutputExpected": False}}
 
@@ -150,6 +151,42 @@ def corpus_formats() -> list:
     return [("B", k, 1, t, VALUE_RE.findall(t)) for k, t in SAMPLES.items()]
 
 
+def corpus_peeks(n: int, seed: int = 20261209) -> list:
+    """D: header-skipping peeks at real files. Each item carries the command and the files; stdout is what the command
+    really prints (run here once, in a scratch dir). Positives read a PHI-labelled CSV but print no header row;
+    negatives read a purchasing CSV, or reduce the labelled one to a count."""
+    import phi_bakeoff as BK
+    rng = random.Random(seed)
+    out = []
+    for _ in range(n):
+        blocks = [BK.pos_csv_labeled() for _ in range(3)]
+        lines = blocks[0].split("\n") + [ln for b in blocks[1:] for ln in b.split("\n")[1:]]
+        cases = "\n".join(lines) + "\n"
+        po = BK.neg_purchasing() + "\n"
+        proc = rng.choice([p for p in BK.PROCS if p in cases])
+        a = rng.randint(2, max(2, len(lines) - 3))
+        cmds = [
+            (1, "tail_labeled", f"tail -n {rng.randint(2, 5)} cases.csv"),
+            (1, "sed_slice_labeled", f"sed -n '{a},{a + 2}p' cases.csv"),
+            (1, "grep_labeled", f"grep -F '{proc}' cases.csv"),
+            (1, "skip_header_cut_sort", "tail -n +2 cases.csv | cut -d, -f1,4 | sort | head -n 4"),
+            (0, "tail_purchasing", f"tail -n {rng.randint(2, 5)} po.csv"),
+            (0, "grep_count_labeled", f"grep -c -F '{proc}' cases.csv"),
+            (0, "pipe_wc_labeled", f"grep -F '{proc}' cases.csv | wc -l"),
+        ]
+        files = {"cases.csv": cases, "po.csv": po}
+        d = tempfile.mkdtemp(prefix="peek-")
+        for name, body in files.items():
+            with open(os.path.join(d, name), "w") as f:
+                f.write(body)
+        for label, kind, cmd in cmds:
+            text = subprocess.run(["bash", "-c", cmd], cwd=d, capture_output=True, text=True).stdout
+            assert text.strip(), f"empty output for {kind}"
+            out.append(("D", kind, label, text, VALUE_RE.findall(text) if label else [], {"cmd": cmd, "files": files}))
+        shutil.rmtree(d, ignore_errors=True)
+    return out
+
+
 def _luhn_card(rng: random.Random) -> str:
     d = [4] + [rng.randint(0, 9) for _ in range(14)]
     s = sum((x * 2 - 9 if x * 2 > 9 else x * 2) if i % 2 == 0 else x for i, x in enumerate(reversed(d)))
@@ -206,11 +243,17 @@ def corpus_neutral(n: int, seed: int = 20261208) -> list:
 
 
 # ---------------------------------------------------------------- run
-def run_one(argv: list, door: str, text: str, proj: str, home: str) -> tuple[str, str, float]:
+def run_one(argv: list, door: str, text: str, proj: str, home: str, extra: dict | None = None) -> tuple[str, str, float]:
     env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": home, "CLAUDE_PROJECT_DIR": proj, "LANG": "C.UTF-8"}
+    cmd = "head -50 extract.csv"
+    if extra:
+        cmd = extra["cmd"]
+        for name, body in extra["files"].items():
+            with open(os.path.join(proj, name), "w") as f:
+                f.write(body)
     t0 = time.perf_counter()
     try:
-        p = subprocess.run(argv, input=json.dumps(payload(door, text, proj)), capture_output=True, text=True,
+        p = subprocess.run(argv, input=json.dumps(payload(door, text, proj, cmd)), capture_output=True, text=True,
                            cwd=proj, env=env, timeout=30)
         rc, out, err = p.returncode, p.stdout, p.stderr
     except subprocess.TimeoutExpired:
@@ -229,25 +272,27 @@ def main():
     ap.add_argument("--py", default=sys.executable)
     ap.add_argument("--n", type=int, default=20, help="blocks per generator (A, C)")
     ap.add_argument("--only", default="")
-    ap.add_argument("--corpora", default="", help="subset of ABC")
+    ap.add_argument("--baseline", default="", help="an older phi-hook binary, run as tool phi-hook@before")
+    ap.add_argument("--corpora", default="", help="subset of ABCD")
     ap.add_argument("--json", help="write per-call results here")
     a = ap.parse_args()
 
-    data = corpus_bakeoff(a.n) + corpus_formats() + corpus_neutral(a.n)
+    data = corpus_bakeoff(a.n) + corpus_formats() + corpus_neutral(a.n) + corpus_peeks(a.n)
+    data = [d if len(d) == 6 else (*d, None) for d in data]
     if a.corpora:
         data = [d for d in data if d[0] in a.corpora]
-    T = tools(os.path.abspath(a.rivals), os.path.abspath(a.ai_hooks), a.py)
+    T = tools(os.path.abspath(a.rivals), os.path.abspath(a.ai_hooks), a.py, a.baseline)
     if a.only:
         T = {k: v for k, v in T.items() if k in a.only.split(",")}
     print(f"blocks: A={sum(d[0] == 'A' for d in data)} B={sum(d[0] == 'B' for d in data)} "
-          f"C={sum(d[0] == 'C' for d in data)}; tools: {len(T)}", flush=True)
+          f"C={sum(d[0] == 'C' for d in data)} D={sum(d[0] == 'D' for d in data)}; tools: {len(T)}", flush=True)
 
     rows = []
     for name, doors in T.items():
         for door, argv in doors.items():
             proj, home = setup_project(name, a.rivals), tempfile.mkdtemp(prefix="home-")
-            for i, (cid, kind, label, text, vals) in enumerate(data):
-                oc, shown, ms = run_one(argv, door, text, proj, home)
+            for i, (cid, kind, label, text, vals, extra) in enumerate(data):
+                oc, shown, ms = run_one(argv, door, text, proj, home, extra)
                 resid = bool(label and oc in ("block", "replace") and any(v in shown for v in vals))
                 rows.append(dict(tool=name, door=door, corpus=cid, kind=kind, label=label, outcome=oc, ms=ms,
                                  residual=resid))
@@ -267,12 +312,12 @@ def main():
 def report(rows: list):
     keys = sorted({(r["tool"], r["door"]) for r in rows}, key=lambda k: (k[0] != "phi-hook", k))
     print("\nSUMMARY  caught = block|replace; flag = model still sees the data plus a warning")
-    print(f"{'tool/door':32} " + "  ".join(f"{c + ' rec':>7} {c + ' FP':>6}" for c in "ABC")
+    print(f"{'tool/door':32} " + "  ".join(f"{c + ' rec':>7} {c + ' FP':>6}" for c in "ABCD")
           + f" {'flag':>6} {'resid':>6} {'err':>5} {'p50ms':>6}")
     for t, d in keys:
         g = [r for r in rows if r["tool"] == t and r["door"] == d]
         cells = []
-        for c in "ABC":
+        for c in "ABCD":
             p = [r for r in g if r["corpus"] == c and r["label"]]
             ng = [r for r in g if r["corpus"] == c and not r["label"]]
             rec = sum(r["outcome"] in ("block", "replace") for r in p) / len(p) if p else float("nan")

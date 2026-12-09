@@ -88,6 +88,27 @@ vendor-rep phones (0.15). Everything else: 0.
 5. **Speed:** phi-hook and ai-hooks (compiled) run at ~4 ms per call; the Python tools 33–94 ms; the TypeScript one
    ~190 ms (Node type-stripping on every call).
 
+## Update: header lookup (corpus D)
+
+The commonest real miss is a peek that skips line 1: `tail`, `sed -n 5000,5010p`, `grep CABG cases.csv`,
+`tail -n +2 | cut | sort` print rows of a labelled CSV without its labels. phi-hook now reads line 1 of each file a
+Bash command's rows come from (and of a Read page that starts past line 1) and withholds on a PHI header
+(`src/peek.rs`). Pipelines that end in an aggregate (`| wc -l`, `grep -c`, `grep -l`) are left alone: counts are what
+the withhold message asks the agent to use.
+
+**D, header-skipping peeks** (420 blocks): real temp files, each command really run to produce the stdout. Positives
+read a PHI-labelled CSV but print no header row; negatives tail a purchasing CSV or reduce the labelled one to a count.
+
+| | D recall | D FP | A / B / C (unchanged?) | p50 ms, passed / withheld |
+|---|---|---|---|---|
+| phi-hook before (`a0d2969`) | 0.00 | 0.00 | 0.54 / 0.38 / 0.08 | 3.8 / n.a. |
+| phi-hook with header lookup | **1.00** | **0.00** | 0.54 / 0.38 / 0.08 (identical) | 3.7 / 14.9 |
+| every other tool | 0.00 | 0.00 | | |
+
+Withheld calls cost ~12–15 ms in every corpus (rule regexes compile lazily on a hit), not because of the lookup:
+passed calls stay at ~3.7 ms. Not covered: globs and `$VAR` paths (not expanded), files without a header row, a
+`cd` into an unknown directory, and `awk` scripts that aggregate (withheld even though they print a sum).
+
 ## Caveats
 
 - Corpus A was written by phi-hook's author around phi-hook's labels; B was written from phi-gate's README. Read

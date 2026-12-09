@@ -24,6 +24,10 @@ An agent working on data files tends to "peek": print the header and a few rows.
 `account number` and `member id` are deliberately not labels (finance/purchasing data uses them for non-PHI); add them
 through config if your data needs them.
 
+**Peeks that skip the header:** `tail`, `sed -n`, `grep`, `cut` on a labelled file print rows without their labels.
+The hook reads line 1 of the files those rows come from (and of a Read page past line 1) and withholds on a PHI header.
+Counts (`| wc -l`, `grep -c`) pass.
+
 **What it can't see:** an unlabeled MRN is just a number; headerless/positional columns defeat label rules; names
 without a label. It narrows risk; it does not make data safe. See the bake-off for measured numbers.
 

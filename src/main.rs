@@ -8,6 +8,7 @@
 //! Exit: 0 clean, 1 hit, 2 error.
 
 mod hook;
+mod peek;
 mod probe;
 
 use phi_hook::{Config, Scanner, Severity};
