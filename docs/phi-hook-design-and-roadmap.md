@@ -34,7 +34,7 @@ query output and plain-text extracts; each of these is a self-contained add late
 Invariant: **Rust == Python reference** on generated inputs (`bench/diff_rust_vs_ref.py`), plus the reference's own
 equivalence and planted-bug checks. A rule change lands in both, or the reference is retired explicitly.
 
-## Hook contract (to build)
+## Hook contract
 
 - One binary, `phi-hook hook`, reads the hook JSON on stdin, dispatches on `hook_event_name` + `tool_name`.
 - Fail closed: parse error on a *known* event → deny/withhold; unknown events → allow. Internal deadline well under
@@ -55,7 +55,7 @@ equivalence and planted-bug checks. A rule change lands in both, or the referenc
 
 0. ✅ Rename, restructure, Rust scanner core + CLI, differential parity with the reference.
 1. ✅ Probe hook + live answers (2026-12-05).
-2. `phi-hook hook`: shape-mirroring replace for Bash (+ saved-file scan), Read page, MCP tools.
+2. ✅ `phi-hook hook`: shape-mirroring replace for Bash (+ saved-file scan), Read page, MCP tools.
 3. Prompts + outbound.
 4. Writes + commits (+ `phi-hook git-pre-commit`).
 5. Packaging: Claude Code plugin (`.claude-plugin/`, `hooks/hooks.json`), release binaries incl. Windows, managed-settings

@@ -1,6 +1,6 @@
 # phi-hook
 
-Standalone, intended open source on Justin's personal GitHub (Apache-2.0, not published yet). Keeps obvious PHI out of an
+Standalone open source (Apache-2.0). Keeps obvious PHI out of an
 AI coding agent's context: value-free scanner + Claude Code hooks, one Rust binary. Started 2026-12-04 as a Python
 prototype (phi-guard); rewritten ground-up in Rust from 2026-12-05. Design + roadmap:
 `docs/phi-hook-design-and-roadmap.md`.

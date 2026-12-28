@@ -101,7 +101,7 @@ read a PHI-labelled CSV but print no header row; negatives tail a purchasing CSV
 
 | | D recall | D FP | A / B / C (unchanged?) | p50 ms, passed / withheld |
 |---|---|---|---|---|
-| phi-hook before (`a0d2969`) | 0.00 | 0.00 | 0.54 / 0.38 / 0.08 | 3.8 / n.a. |
+| phi-hook before (`1ffd697`) | 0.00 | 0.00 | 0.54 / 0.38 / 0.08 | 3.8 / n.a. |
 | phi-hook with header lookup | **1.00** | **0.00** | 0.54 / 0.38 / 0.08 (identical) | 3.7 / 14.9 |
 | every other tool | 0.00 | 0.00 | | |
 
@@ -124,7 +124,7 @@ file printed in the same withheld output as a PHI one.
 
 | | E recall | E FP | A / B / C / D | p50 ms, passed / withheld by taint |
 |---|---|---|---|---|
-| phi-hook with header lookup only (`eb37ce0`) | 0.00 | 0.00 | 0.54 / 0.38 / 0.08 / 1.00 | 3.8 / n.a. |
+| phi-hook with header lookup only (`f1aefec`) | 0.00 | 0.00 | 0.54 / 0.38 / 0.08 / 1.00 | 3.8 / n.a. |
 | phi-hook with path taint | **1.00** | **0.00** | identical | 3.8 / 3.9 |
 | every other tool | 0.00–0.01 | 0.00 | | |
 

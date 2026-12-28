@@ -2,6 +2,10 @@
 name = "phi-hook"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.88"
+description = "Keep obvious PHI out of an AI coding agent's context: a value-free scanner and Claude Code hook"
+license = "Apache-2.0"
+repository = "https://github.com/jdonaldson/phi-hook"
 
 [dependencies]
 aho-corasick = "1.1.5"
