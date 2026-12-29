@@ -1266,10 +1266,14 @@ mod tests {
         let cfg = d.join("config.toml");
         let home = d.as_path();
         assert_eq!(load_exempt(&cfg, Some(home)), Ok(vec![]), "no file = no exemptions");
-        std::fs::write(&cfg, "exempt = [\"~/fx\", \"/nonexistent-phi-hook-dir\"]\n").unwrap();
+        // an absolute path on this platform that does not exist (Windows needs a drive): kept as written
+        let missing = d.join("nonexistent-phi-hook-dir");
+        // TOML literal strings ('...') so a Windows path's backslashes are not escapes
+        std::fs::write(&cfg, format!("exempt = ['~/fx', '{}', '~\\fx']\n", missing.display())).unwrap();
         let got = load_exempt(&cfg, Some(home)).unwrap();
         assert_eq!(got[0], std::fs::canonicalize(d.join("fx")).unwrap());
-        assert_eq!(got[1], std::path::PathBuf::from("/nonexistent-phi-hook-dir"));
+        assert_eq!(got[1], missing);
+        assert_eq!(got[2], got[0], "~\\ expands like ~/");
         std::fs::write(&cfg, "exempt = [\"fx\"]\n").unwrap();
         assert!(load_exempt(&cfg, Some(home)).is_err(), "relative paths are refused");
         std::fs::write(&cfg, "exempt = \"~/fx\"\n").unwrap();

@@ -303,7 +303,21 @@ fn base(p: &str) -> &str {
     p.rsplit('/').next().unwrap_or(p)
 }
 
+/// Git Bash's drive paths: `/c/Users/x` is `C:/Users/x` (Claude Code runs Bash tool commands through Git Bash on
+/// Windows). None for anything else, including `/tmp` and `/usr`, which map into the Git install and are skipped.
+fn msys_drive(w: &str) -> Option<String> {
+    let b = w.as_bytes();
+    (b.len() >= 2 && b[0] == b'/' && b[1].is_ascii_alphabetic() && (b.len() == 2 || b[2] == b'/'))
+        .then(|| format!("{}:/{}", (b[1] as char).to_ascii_uppercase(), w.get(3..).unwrap_or("")))
+}
+
 fn join(w: &str, cwd: Option<&Path>, home: Option<&Path>) -> Option<PathBuf> {
+    if cfg!(windows)
+        && let Some(p) = msys_drive(w)
+    {
+        return Some(PathBuf::from(p));
+    }
+    // `C:/x` and `C:\x` (quoted) need no case of their own: joining an absolute Windows path replaces the cwd
     Some(if let Some(rest) = w.strip_prefix("~/") {
         home?.join(rest)
     } else if w.starts_with('/') {
@@ -500,7 +514,26 @@ mod tests {
         );
         assert_eq!(h("cd 'sub dir' && tail x.csv"), ["x.csv"]);
         assert_eq!(h("tail sub\\ dir/x.csv"), ["x.csv"]);
-        assert_eq!(h(&format!("/usr/bin/tail {}", d.join("po.csv").display())), ["po.csv"]);
+        // an absolute path as an agent writes it in Bash: forward slashes (on Windows, `C:/...`)
+        let abs = d.join("po.csv").display().to_string().replace('\\', "/");
+        assert_eq!(h(&format!("/usr/bin/tail {abs}")), ["po.csv"]);
+        assert_eq!(h(&format!("tail '{}'", d.join("po.csv").display())), ["po.csv"]); // quoted native path
+        #[cfg(windows)]
+        {
+            // Git Bash's drive form of the same path: C:/Users/... -> /c/Users/...
+            let (drive, rest) = abs.split_once(":/").unwrap();
+            let msys = format!("/{}/{rest}", drive.to_ascii_lowercase());
+            assert_eq!(h(&format!("tail {msys}")), ["po.csv"]);
+        }
+    }
+
+    #[test]
+    fn git_bash_drive_paths() {
+        assert_eq!(msys_drive("/c/Users/x/a.csv").as_deref(), Some("C:/Users/x/a.csv"));
+        assert_eq!(msys_drive("/d").as_deref(), Some("D:/"));
+        assert_eq!(msys_drive("/tmp/a.csv"), None);
+        assert_eq!(msys_drive("/c2/a"), None);
+        assert_eq!(msys_drive("c/a"), None);
     }
 
     #[test]
