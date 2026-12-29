@@ -4,6 +4,7 @@
 //!   phi-hook specs [--config FILE]        rule table as JSON (name, severity, pattern, ci)
 //!   phi-hook hook                        Claude Code hook (JSON on stdin): replaces tool output that looks like PHI
 //!   phi-hook probe --log FILE            diagnostic hook: logs payload SHAPES, sentinel-triggered replacement tests
+//!   phi-hook detections [--file F]... [--since YYYY-MM-DD] [--names] [--json]   summary of the detection log
 //!
 //! Exit: 0 clean, 1 hit, 2 error.
 
@@ -11,6 +12,7 @@ mod detlog;
 mod hook;
 mod peek;
 mod probe;
+mod summary;
 mod taint;
 
 use phi_hook::{Config, Scanner, Severity};
@@ -19,7 +21,7 @@ use std::process::ExitCode;
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage: phi-hook scan [--json] [--min-severity S] [--config F] [--stop-after N] PATH...\n       phi-hook specs [--config F]\n       phi-hook hook   (JSON on stdin)"
+        "usage: phi-hook scan [--json] [--min-severity S] [--config F] [--stop-after N] PATH...\n       phi-hook specs [--config F]\n       phi-hook hook   (JSON on stdin)\n       phi-hook detections [--file F]... [--since YYYY-MM-DD] [--names] [--json] [--config F]"
     );
     ExitCode::from(2)
 }
@@ -37,6 +39,56 @@ fn read_input(p: &str) -> std::io::Result<String> {
     })
 }
 
+/// `phi-hook detections`: summary of the detection log (src/summary.rs). Exit 0, or 2 on a usage/config error.
+fn detections(args: &[String]) -> ExitCode {
+    let mut o = summary::Opts {
+        files: vec![],
+        since: None,
+        names: false,
+        json: false,
+    };
+    let mut config: Option<String> = None;
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--json" => o.json = true,
+            "--names" => o.names = true,
+            "--file" => match it.next() {
+                Some(f) => o.files.push(f.into()),
+                None => return usage(),
+            },
+            "--since" => match it.next() {
+                Some(s) => o.since = Some(s.clone()),
+                None => return usage(),
+            },
+            "--config" => config = it.next().cloned(),
+            _ => return usage(),
+        }
+    }
+    let cfg = match Config::discover(config.as_deref()) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("phi-hook: config error: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    if o.files.is_empty() {
+        o.files = summary::default_files(hook::state_dir_from_env());
+    }
+    // a missing file (no rotation yet, or no detections) is simply empty
+    let texts: Vec<String> = o.files.iter().filter_map(|f| std::fs::read_to_string(f).ok()).collect();
+    match summary::summarise(&texts, &o, &cfg) {
+        Ok(s) => {
+            print!("{s}");
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("phi-hook: {e}");
+            ExitCode::from(2)
+        }
+    }
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let Some(cmd) = args.first() else { return usage() };
@@ -48,6 +100,9 @@ fn main() -> ExitCode {
             (Some("--log"), Some(log)) => ExitCode::from(probe::run(log) as u8),
             _ => usage(),
         };
+    }
+    if cmd == "detections" {
+        return detections(&args[1..]);
     }
     let mut json = false;
     let mut floor = Severity::Low;

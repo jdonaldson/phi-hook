@@ -170,7 +170,7 @@ fn is_exempt(f: &Path, exempt: &[PathBuf]) -> bool {
 }
 
 /// PHI_HOOK_STATE_DIR (empty = taint off), else $XDG_CACHE_HOME/phi-hook, else ~/.cache/phi-hook.
-fn state_dir_from_env() -> Option<PathBuf> {
+pub(crate) fn state_dir_from_env() -> Option<PathBuf> {
     match std::env::var_os("PHI_HOOK_STATE_DIR") {
         Some(d) if d.is_empty() => None,
         Some(d) => Some(PathBuf::from(d)),

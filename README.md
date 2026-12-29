@@ -104,8 +104,18 @@ Argument values are off by default, because a search query or a command line can
 renamed to `detections.jsonl.1` and a new one started (one old file kept). Writes are best effort and never change a
 verdict. The log is written by the Rust hook only; the Python reference matches the scanner, not the hook.
 
-Rule names in the log trip the hook, so an agent that reads the file gets it withheld. Counts that leave the rule
-names out pass, for example `jq -r '[.tool, .reason] | @tsv' ~/.cache/phi-hook/detections.jsonl | sort | uniq -c`.
+Rule names in the log trip the hook (a label's own keyword is enough), so an agent that reads the file gets it
+withheld. Summarise it instead:
+
+```
+phi-hook detections                      # counts by reason, tool, source, day and rule
+phi-hook detections --since 2026-12-01 --json
+phi-hook detections --names              # raw rule names, for a person at a terminal
+```
+
+By default a rule name that would trip the hook is shown as `#n` (its position in `phi-hook specs`, under the same
+config), keeping its family when that passes (`label:#6`), and the finished summary is scanned once more before it is
+printed, so an agent can run it. The rotated `detections.jsonl.1` is included.
 
 ### Command line
 
