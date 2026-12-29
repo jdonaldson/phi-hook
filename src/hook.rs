@@ -26,8 +26,12 @@
 //!
 //! Env: PHI_HOOK_MIN_SEVERITY (low|medium|high, default medium; unparseable = low), PHI_HOOK_DEADLINE_MS (default
 //! 20000), PHI_HOOK_STATE_DIR (taint state; default $XDG_CACHE_HOME/phi-hook or ~/.cache/phi-hook; empty = taint
-//! off), config via Config::discover.
+//! off), PHI_HOOK_LOG_ARGS (1 = the detection log keeps tool input argument values), config via Config::discover.
+//!
+//! Detection log (src/detlog.rs): every withhold, for every reason above, appends one value-free line to
+//! `<state dir>/detections.jsonl`. Off along with taint when there is no state dir.
 
+use crate::detlog::{self, Reason};
 use crate::taint::{self, Taint};
 use phi_hook::{Config, Report, Scanner, Severity};
 use serde_json::{Value, json};
@@ -75,8 +79,10 @@ pub struct Settings {
     pub floor: Severity,
     pub deadline: Duration,
     pub config: Result<Config, String>,
-    /// where path taint keeps per-session state (src/taint.rs); None = taint off
+    /// where path taint and the detection log keep state (src/taint.rs, src/detlog.rs); None = both off
     pub state_dir: Option<PathBuf>,
+    /// PHI_HOOK_LOG_ARGS=1: the detection log keeps tool input argument values, not just their names
+    pub log_args: bool,
 }
 
 impl Settings {
@@ -95,6 +101,7 @@ impl Settings {
             deadline,
             config: Config::discover(None),
             state_dir: state_dir_from_env(),
+            log_args: std::env::var("PHI_HOOK_LOG_ARGS").is_ok_and(|v| v == "1"),
         }
     }
 }
@@ -178,17 +185,54 @@ pub fn handle(raw: &str, st: Settings) -> Outcome {
     let Some(sources) = plan(kind, resp, &paths) else {
         return Outcome::allow();
     };
-    let mut taint = Taint::open(st.state_dir.as_deref(), p.get("session_id").and_then(Value::as_str));
+    let session = p.get("session_id").and_then(Value::as_str);
+    let mut taint = Taint::open(st.state_dir.as_deref(), session);
     let tainted = paths.rows.iter().any(|f| taint.contains(f));
-    let (reason, marks) = verdict(kind, sources, paths, tainted, taint.keys().clone(), st);
+    let (state_dir, log_args) = (st.state_dir.clone(), st.log_args);
+    let (found, marks) = verdict(kind, sources, paths, tainted, taint.keys().clone(), st);
     taint.mark(&marks);
-    match reason {
+    match found {
         None => Outcome::allow(),
-        Some(reason) => Outcome {
-            stdout: Some(render(kind, resp, &reason)),
-            stderr: None,
-            exit: 0,
-        },
+        Some(w) => {
+            let det = detlog::Detection {
+                event: ev,
+                tool,
+                session,
+                reason: w.reason,
+                source: w.source,
+                hits: w.hits,
+                truncated: w.truncated,
+                response_bytes: resp.to_string().len(),
+                input,
+            };
+            detlog::record(state_dir.as_deref(), &det, log_args);
+            Outcome {
+                stdout: Some(render(kind, resp, &w.text)),
+                stderr: None,
+                exit: 0,
+            }
+        }
+    }
+}
+
+/// Why an output is withheld: the text shown to the model, and the value-free facts for the detection log.
+struct Withhold {
+    text: String,
+    reason: Reason,
+    source: Option<&'static str>,
+    hits: Vec<Value>,
+    truncated: bool,
+}
+
+impl Withhold {
+    fn plain(reason: Reason, text: String) -> Self {
+        Withhold {
+            text,
+            reason,
+            source: None,
+            hits: vec![],
+            truncated: false,
+        }
     }
 }
 
@@ -347,41 +391,44 @@ fn verdict(
     tainted: bool,
     known: HashSet<u64>,
     st: Settings,
-) -> (Option<String>, Vec<PathBuf>) {
+) -> (Option<Withhold>, Vec<PathBuf>) {
     let (tx, rx) = mpsc::channel();
     let (floor, cfg) = (st.floor, st.config);
     std::thread::spawn(move || {
-        let run = || -> Result<(Option<String>, Vec<PathBuf>), String> {
-            let cfg = cfg.map_err(|e| format!("config error: {e}"))?;
-            let sc = Scanner::new(&cfg)?;
-            let reason = if tainted {
-                Some(TAINTED.to_string())
+        let run = || -> Result<(Option<Withhold>, Vec<PathBuf>), (Reason, String)> {
+            let cfg = cfg.map_err(|e| (Reason::Error, format!("config error: {e}")))?;
+            let sc = Scanner::new(&cfg).map_err(|e| (Reason::Error, e))?;
+            let found = if tainted {
+                Some(Withhold::plain(Reason::Taint, TAINTED.to_string()))
             } else {
                 scan_sources(&sources, &sc, floor)?
             };
-            let marks = taint_marks(kind, &sc, floor, reason.is_some(), &paths, &known);
-            Ok((reason, marks))
+            let marks = taint_marks(kind, &sc, floor, found.is_some(), &paths, &known);
+            Ok((found, marks))
         };
         let _ = tx.send(run());
     });
+    let fail = |reason, text: String| (Some(Withhold::plain(reason, text)), vec![]);
     match rx.recv_timeout(st.deadline) {
         Ok(Ok(found)) => found,
-        Ok(Err(e)) => (
-            Some(format!("phi-hook could not scan it ({e}); withheld (fail closed)")),
-            vec![],
+        Ok(Err((reason, e))) => fail(
+            reason,
+            format!("phi-hook could not scan it ({e}); withheld (fail closed)"),
         ),
-        Err(RecvTimeoutError::Timeout) => (
-            Some(format!(
+        Err(RecvTimeoutError::Timeout) => fail(
+            Reason::Timeout,
+            format!(
                 "scan did not finish within {} ms; withheld (fail closed)",
                 st.deadline.as_millis()
-            )),
-            vec![],
+            ),
         ),
-        Err(RecvTimeoutError::Disconnected) => (Some("phi-hook internal error; withheld (fail closed)".into()), vec![]),
+        Err(RecvTimeoutError::Disconnected) => {
+            fail(Reason::Error, "phi-hook internal error; withheld (fail closed)".into())
+        }
     }
 }
 
-fn scan_sources(sources: &[Source], sc: &Scanner, floor: Severity) -> Result<Option<String>, String> {
+fn scan_sources(sources: &[Source], sc: &Scanner, floor: Severity) -> Result<Option<Withhold>, (Reason, String)> {
     for s in sources {
         let (label, rep, off) = match s {
             Source::Text {
@@ -409,7 +456,21 @@ fn scan_sources(sources: &[Source], sc: &Scanner, floor: Severity) -> Result<Opt
             }
         };
         if !rep.hits.is_empty() {
-            return Ok(Some(summary(label, &rep, off)));
+            let hits = rep
+                .hits
+                .values()
+                .map(|h| {
+                    let lines: Vec<usize> = h.lines.iter().map(|n| n + off).collect();
+                    json!({"rule": h.rule, "severity": h.severity.as_str(), "count": h.count, "lines": lines})
+                })
+                .collect();
+            return Ok(Some(Withhold {
+                text: summary(label, &rep, off),
+                reason: Reason::Hit,
+                source: Some(label),
+                hits,
+                truncated: rep.truncated,
+            }));
         }
     }
     Ok(None)
@@ -458,12 +519,16 @@ fn taint_marks(
     marks
 }
 
-fn read_saved(path: &str) -> Result<String, String> {
-    let meta = std::fs::metadata(path).map_err(|e| format!("saved output unreadable: {:?}", e.kind()))?;
+fn read_saved(path: &str) -> Result<String, (Reason, String)> {
+    let unreadable = |e: std::io::Error| (Reason::Error, format!("saved output unreadable: {:?}", e.kind()));
+    let meta = std::fs::metadata(path).map_err(unreadable)?;
     if meta.len() > MAX_SAVED_BYTES {
-        return Err(format!("saved output over {} MiB", MAX_SAVED_BYTES >> 20));
+        return Err((
+            Reason::Oversize,
+            format!("saved output over {} MiB", MAX_SAVED_BYTES >> 20),
+        ));
     }
-    let raw = std::fs::read(path).map_err(|e| format!("saved output unreadable: {:?}", e.kind()))?;
+    let raw = std::fs::read(path).map_err(unreadable)?;
     Ok(String::from_utf8_lossy(&raw).into_owned())
 }
 
@@ -565,6 +630,7 @@ mod tests {
             deadline: Duration::from_secs(10),
             config: Ok(Config::default()),
             state_dir: None,
+            log_args: false,
         }
     }
 
@@ -887,5 +953,143 @@ mod tests {
             ..st()
         };
         assert!(run_ok(&post("Bash", bash("contact: a.b@example.com\n", "")), low).is_some());
+    }
+
+    // ---------- detection log: one value-free line per withhold, every reason ----------
+
+    fn st_log(state: &std::path::Path) -> Settings {
+        Settings {
+            state_dir: Some(state.to_path_buf()),
+            ..st()
+        }
+    }
+
+    fn log_of(state: &std::path::Path) -> (String, Vec<Value>) {
+        let raw = std::fs::read_to_string(crate::detlog::path(state)).unwrap_or_default();
+        let recs = raw.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        (raw, recs)
+    }
+
+    fn fresh_state(tag: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("phi-hook-log-{}-{tag}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        d
+    }
+
+    /// No matched text and no text near it: none of the synthetic values, none of the data row.
+    fn assert_value_free(raw: &str) {
+        for sec in SECRETS {
+            assert!(!raw.contains(sec), "log leaked {sec}");
+        }
+        assert!(!raw.contains("Doe"), "log leaked row text");
+    }
+
+    #[test]
+    fn log_hit_and_taint_with_rules_counts_and_lines() {
+        let d = data_dir("log");
+        let state = d.join("state-log");
+        let _ = std::fs::remove_dir_all(&state);
+        assert!(step("cat po.csv", &d, "sess-log", &state).is_none());
+        assert!(log_of(&state).1.is_empty(), "a clean output logs nothing");
+        assert!(step("cat cases.csv", &d, "sess-log", &state).is_some());
+        assert!(withheld_by_taint(step("cat cases.csv", &d, "sess-log", &state)));
+        let (raw, recs) = log_of(&state);
+        assert_value_free(&raw);
+        assert_eq!(recs.len(), 2);
+        let (hit, taint) = (&recs[0], &recs[1]);
+        assert_eq!(hit["reason"], "hit");
+        assert_eq!(hit["event"], "PostToolUse");
+        assert_eq!(hit["tool"], "Bash");
+        assert_eq!(hit["session"], "sess-log");
+        assert_eq!(hit["source"], "output");
+        assert_eq!(hit["arg_keys"], json!(["command"]));
+        assert!(hit.get("args").is_none(), "arguments are off by default");
+        let h = hit["hits"].as_array().unwrap();
+        assert!(!h.is_empty());
+        for x in h {
+            assert!(x["rule"].is_string() && x["severity"].is_string());
+            assert!(x["count"].as_u64().unwrap() >= 1 && !x["lines"].as_array().unwrap().is_empty());
+        }
+        assert!(hit["response_bytes"].as_u64().unwrap() > 0);
+        assert_eq!(taint["reason"], "taint");
+        assert!(taint.get("hits").is_none());
+    }
+
+    #[test]
+    fn log_args_only_when_asked() {
+        let d = data_dir("logargs");
+        let state = d.join("state-args");
+        let _ = std::fs::remove_dir_all(&state);
+        let ev = bash_cmd(
+            "cat cases.csv",
+            &d,
+            &std::fs::read_to_string(d.join("cases.csv")).unwrap(),
+        );
+        let s = Settings {
+            log_args: true,
+            ..st_log(&state)
+        };
+        assert!(run_ok(&ev, s).is_some());
+        let (_, recs) = log_of(&state);
+        assert_eq!(recs[0]["args"]["command"], "cat cases.csv");
+    }
+
+    #[test]
+    fn log_timeout() {
+        let state = fresh_state("timeout");
+        let s = Settings {
+            deadline: Duration::ZERO,
+            ..st_log(&state)
+        };
+        assert!(run_ok(&post("Bash", bash("clean\n", "")), s).is_some());
+        let (_, recs) = log_of(&state);
+        assert_eq!(recs.len(), 1);
+        assert_eq!(recs[0]["reason"], "timeout");
+    }
+
+    #[test]
+    fn log_scan_errors() {
+        let state = fresh_state("error");
+        let s = Settings {
+            config: Err("bad toml".into()),
+            ..st_log(&state)
+        };
+        assert!(run_ok(&post("Bash", bash("clean\n", "")), s).is_some());
+        let mut r = bash("clean\n", "");
+        r["persistedOutputPath"] = json!(state.join("no-such-saved-output.txt").to_str().unwrap());
+        assert!(run_ok(&post("Bash", r), st_log(&state)).is_some());
+        let (raw, recs) = log_of(&state);
+        assert_eq!(recs.len(), 2);
+        assert!(recs.iter().all(|r| r["reason"] == "error"));
+        assert!(!raw.contains("bad toml"), "error detail stays out of the log");
+    }
+
+    #[test]
+    fn log_oversize_saved_output() {
+        let state = fresh_state("oversize");
+        std::fs::create_dir_all(&state).unwrap();
+        let big = state.join("saved.txt");
+        // sparse: the length is over the cap without writing 64 MiB
+        std::fs::File::create(&big)
+            .unwrap()
+            .set_len(MAX_SAVED_BYTES + 1)
+            .unwrap();
+        let mut r = bash("clean\n", "");
+        r["persistedOutputPath"] = json!(big.to_str().unwrap());
+        let v = run_ok(&post("Bash", r), st_log(&state)).unwrap();
+        assert!(updated(&v)["stdout"].as_str().unwrap().contains("fail closed"));
+        let (_, recs) = log_of(&state);
+        assert_eq!(recs.len(), 1);
+        assert_eq!(recs[0]["reason"], "oversize");
+    }
+
+    #[test]
+    fn log_off_without_state_dir() {
+        // st() has no state dir: a withhold still happens and nothing is written
+        let s = Settings {
+            deadline: Duration::ZERO,
+            ..st()
+        };
+        assert!(run_ok(&post("Bash", bash("clean\n", "")), s).is_some());
     }
 }

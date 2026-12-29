@@ -79,8 +79,33 @@ Add to `~/.claude/settings.json`, or to a project's `.claude/settings.json`:
 |---|---|
 | `PHI_HOOK_MIN_SEVERITY` | lowest severity that withholds: `low`, `medium` (default) or `high` |
 | `PHI_HOOK_DEADLINE_MS` | withhold if a scan takes longer than this (default 20000) |
-| `PHI_HOOK_STATE_DIR` | where path taint keeps session state (default `$XDG_CACHE_HOME/phi-hook`, else `~/.cache/phi-hook`; empty turns taint off) |
+| `PHI_HOOK_STATE_DIR` | where path taint and the detection log keep state (default `$XDG_CACHE_HOME/phi-hook`, else `~/.cache/phi-hook`; empty turns both off) |
+| `PHI_HOOK_LOG_ARGS` | `1` = the detection log also keeps the tool's input arguments (off by default) |
 | `PHI_HOOK_CONFIG` | config file to use |
+
+### Detection log
+
+Each withheld output adds one JSON line to `<state dir>/detections.jsonl`, so you can see which rules fire, on which
+tools and how often. **A line never holds matched text, or text near it**: only what the replacement report already
+shows.
+
+| Field | Meaning |
+|---|---|
+| `ts` | UTC time, RFC 3339 |
+| `session`, `event`, `tool` | Claude Code session id, hook event, tool name |
+| `reason` | `hit` (a rule matched), `taint` (path taint), `timeout`, `error` (config error, unreadable saved output, internal error) or `oversize` (saved output over 64 MiB) |
+| `source` | for a hit, which part matched: `output`, `saved output`, `file`, `result`, or the header row of a file the output came from |
+| `hits`, `truncated` | for a hit: `[{rule, severity, count, lines}]`, and whether the scan stopped early |
+| `response_bytes` | size of the tool response |
+| `arg_keys` | names of the tool's input arguments (`command`, `file_path`, `query`...) |
+| `args` | the arguments themselves, only with `PHI_HOOK_LOG_ARGS=1` |
+
+Argument values are off by default, because a search query or a command line can itself be sensitive. The log shares the state dir and its off switch with path taint. At 10 MB the file is
+renamed to `detections.jsonl.1` and a new one started (one old file kept). Writes are best effort and never change a
+verdict. The log is written by the Rust hook only; the Python reference matches the scanner, not the hook.
+
+Rule names in the log trip the hook, so an agent that reads the file gets it withheld. Counts that leave the rule
+names out pass, for example `jq -r '[.tool, .reason] | @tsv' ~/.cache/phi-hook/detections.jsonl | sort | uniq -c`.
 
 ### Command line
 
