@@ -4,7 +4,8 @@
 //! past the deadline, a scan error (config, unreadable saved output, panic) and a saved output over the size cap.
 //! A line holds rule names, severities, counts and line numbers: never matched text, never text near it.
 //!
-//! Fields: `ts` (UTC, RFC 3339), `session`, `event`, `tool`, `reason` (hit | taint | timeout | error | oversize),
+//! Fields: `ts` (UTC, RFC 3339), `session`, `event`, `tool`, `reason` (hit | taint | timeout | error | oversize |
+//! exempt = a hit on a Read of a file under a user-listed exempt directory, let through),
 //! `source` (which part of the output hit: output, file, result, saved output, header row...; hits only), `hits`
 //! ([{rule, severity, count, lines}]), `truncated` (scan stopped after STOP_AFTER matching lines), `response_bytes`
 //! (size of the tool response JSON), `arg_keys` (names of the tool's input arguments). `args` (the input arguments
@@ -30,6 +31,7 @@ pub enum Reason {
     Timeout,
     Error,
     Oversize,
+    Exempt,
 }
 
 impl Reason {
@@ -40,6 +42,7 @@ impl Reason {
             Reason::Timeout => "timeout",
             Reason::Error => "error",
             Reason::Oversize => "oversize",
+            Reason::Exempt => "exempt",
         }
     }
 }
@@ -100,7 +103,7 @@ pub fn line(d: &Detection, log_args: bool) -> String {
     if let Some(s) = d.source {
         m.insert("source".into(), json!(s));
     }
-    if d.reason == Reason::Hit {
+    if matches!(d.reason, Reason::Hit | Reason::Exempt) {
         m.insert("hits".into(), Value::Array(d.hits.clone()));
         m.insert("truncated".into(), json!(d.truncated));
     }

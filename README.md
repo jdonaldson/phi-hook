@@ -128,6 +128,25 @@ markers = ["AcmeClinicalExtract_\\w+", "tmp_case_history"]   # regexes, case-ins
 account = "account[_ ]?(?:number|no)"                       # extra label families
 ```
 
+### Exempt directories (synthetic test data)
+
+A tool's own test fixtures look like PHI on purpose, so an agent working on them gets them withheld. List those
+directories in your **user-level** config (`$PHI_HOOK_CONFIG` or `~/.config/phi-hook/config.toml`):
+
+```toml
+exempt = ["~/src/my-tool/tests/fixtures"]   # absolute paths; ~/ is expanded
+```
+
+- **Read only.** A Read page of a file under a listed directory is let through even on a hit. Bash output is still
+  scanned: which files a command's output came from is a best guess, and an exempt file printed next to anything else
+  must not pass.
+- **Still logged.** The hit goes into the detection log with `reason: "exempt"`, and the file is not tainted. A scan
+  that errors or runs past the deadline still withholds.
+- **Never from a project's `.phi-hook.toml`.** That file sits in the agent's working tree, and an agent whose output
+  was withheld must not be able to exempt it. An `exempt` key there is ignored.
+- Use it only for directories that hold synthetic data and nothing else. A malformed list fails closed, like any
+  config error.
+
 ## Speed
 
 About 4 ms per call when the output passes and 12–15 ms when a scan withholds it, start-up included (one Apple silicon

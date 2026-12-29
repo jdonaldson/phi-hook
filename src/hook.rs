@@ -30,6 +30,9 @@
 //!
 //! Detection log (src/detlog.rs): every withhold, for every reason above, appends one value-free line to
 //! `<state dir>/detections.jsonl`. Off along with taint when there is no state dir.
+//!
+//! Exempt directories (`exempt = [...]` in the USER-level config only, see `load_exempt`): a Read page of a file under
+//! one passes even on a hit, logged as `exempt` and not tainted. Bash output is never exempt.
 
 use crate::detlog::{self, Reason};
 use crate::taint::{self, Taint};
@@ -83,6 +86,8 @@ pub struct Settings {
     pub state_dir: Option<PathBuf>,
     /// PHI_HOOK_LOG_ARGS=1: the detection log keeps tool input argument values, not just their names
     pub log_args: bool,
+    /// canonical directories whose files a Read may show even on a hit (synthetic test data); see `load_exempt`
+    pub exempt: Vec<PathBuf>,
 }
 
 impl Settings {
@@ -96,14 +101,72 @@ impl Settings {
             .and_then(|s| s.parse().ok())
             .map(Duration::from_millis)
             .unwrap_or(Duration::from_secs(20));
+        let home = std::env::var("HOME").ok();
+        let mut config = Config::discover(None);
+        let exempt = match user_config_path(home.as_deref()) {
+            Some(p) => load_exempt(&p, home.as_deref()).unwrap_or_else(|e| {
+                // a broken exemption list fails closed, like any other config error
+                config = Err(format!("{}: {e}", p.display()));
+                vec![]
+            }),
+            None => vec![],
+        };
         Settings {
             floor,
             deadline,
-            config: Config::discover(None),
+            config,
             state_dir: state_dir_from_env(),
             log_args: std::env::var("PHI_HOOK_LOG_ARGS").is_ok_and(|v| v == "1"),
+            exempt,
         }
     }
+}
+
+/// The user-level config: $PHI_HOOK_CONFIG, else ~/.config/phi-hook/config.toml. Never the project's .phi-hook.toml:
+/// that file sits in the agent's working tree, and an agent whose output was withheld must not be able to exempt it.
+fn user_config_path(home: Option<&str>) -> Option<PathBuf> {
+    std::env::var_os("PHI_HOOK_CONFIG")
+        .filter(|p| !p.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| home.map(|h| Path::new(h).join(".config/phi-hook/config.toml")))
+}
+
+/// `exempt = ["~/src/my-tool/tests/fixtures", ...]`: absolute directories (`~/` expanded), canonicalised when they
+/// exist. A Read page of a file under one passes even on a hit, and is logged as `exempt`. No file = no exemptions.
+fn load_exempt(path: &Path, home: Option<&str>) -> Result<Vec<PathBuf>, String> {
+    let Ok(src) = std::fs::read_to_string(path) else {
+        return Ok(vec![]);
+    };
+    let t: toml::Table = src.parse().map_err(|e: toml::de::Error| e.to_string())?;
+    let Some(v) = t.get("exempt") else {
+        return Ok(vec![]);
+    };
+    let arr = v.as_array().ok_or("exempt must be a list of directories")?;
+    let mut out = Vec::new();
+    for x in arr {
+        let s = x.as_str().ok_or("exempt entries must be strings")?;
+        let p = match (s.strip_prefix("~/"), home) {
+            (Some(rest), Some(h)) => Path::new(h).join(rest),
+            _ => PathBuf::from(s),
+        };
+        if !p.is_absolute() {
+            return Err(format!(
+                "exempt entries must be absolute paths (got a relative one, entry {})",
+                out.len() + 1
+            ));
+        }
+        let p = std::fs::canonicalize(&p).unwrap_or(p);
+        if p.parent().is_none() {
+            return Err("exempt must not list the root directory".into());
+        }
+        out.push(p);
+    }
+    Ok(out)
+}
+
+fn is_exempt(f: &Path, exempt: &[PathBuf]) -> bool {
+    // only a path that resolves: a raw `fixtures/../elsewhere` would pass a component-wise prefix check
+    std::fs::canonicalize(f).is_ok_and(|canon| exempt.iter().any(|d| canon.starts_with(d)))
 }
 
 /// PHI_HOOK_STATE_DIR (empty = taint off), else $XDG_CACHE_HOME/phi-hook, else ~/.cache/phi-hook.
@@ -187,18 +250,25 @@ pub fn handle(raw: &str, st: Settings) -> Outcome {
     };
     let session = p.get("session_id").and_then(Value::as_str);
     let mut taint = Taint::open(st.state_dir.as_deref(), session);
-    let tainted = paths.rows.iter().any(|f| taint.contains(f));
+    // Read only: a page is exactly one file's text. A Bash command's sources are a best guess (`$(...)` and variables
+    // are skipped), so an exempt file printed next to anything else must still be scanned and withheld.
+    let exempt = kind == Kind::Read && !paths.rows.is_empty() && paths.rows.iter().all(|f| is_exempt(f, &st.exempt));
+    let tainted = !exempt && paths.rows.iter().any(|f| taint.contains(f));
     let (state_dir, log_args) = (st.state_dir.clone(), st.log_args);
     let (found, marks) = verdict(kind, sources, paths, tainted, taint.keys().clone(), st);
-    taint.mark(&marks);
+    if !exempt {
+        taint.mark(&marks);
+    }
     match found {
         None => Outcome::allow(),
         Some(w) => {
+            // an exempt file's hit is let through but still logged; a failed or late scan still withholds
+            let let_through = exempt && w.reason == Reason::Hit;
             let det = detlog::Detection {
                 event: ev,
                 tool,
                 session,
-                reason: w.reason,
+                reason: if let_through { Reason::Exempt } else { w.reason },
                 source: w.source,
                 hits: w.hits,
                 truncated: w.truncated,
@@ -206,6 +276,9 @@ pub fn handle(raw: &str, st: Settings) -> Outcome {
                 input,
             };
             detlog::record(state_dir.as_deref(), &det, log_args);
+            if let_through {
+                return Outcome::allow();
+            }
             Outcome {
                 stdout: Some(render(kind, resp, &w.text)),
                 stderr: None,
@@ -631,6 +704,7 @@ mod tests {
             config: Ok(Config::default()),
             state_dir: None,
             log_args: false,
+            exempt: vec![],
         }
     }
 
@@ -1091,5 +1165,93 @@ mod tests {
             ..st()
         };
         assert!(run_ok(&post("Bash", bash("clean\n", "")), s).is_some());
+    }
+
+    // ---------- path-list exemption: Read pages of files under a user-listed directory ----------
+
+    fn read_ev(path: &std::path::Path, sid: &str) -> String {
+        let content = std::fs::read_to_string(path).unwrap();
+        let n = content.lines().count();
+        json!({"hook_event_name": "PostToolUse", "tool_name": "Read", "tool_input": {"file_path": path.to_str().unwrap()},
+               "tool_response": {"type": "text", "file": {"filePath": path.to_str().unwrap(), "content": content,
+               "numLines": n, "startLine": 1, "totalLines": n}}, "session_id": sid, "cwd": "/"})
+        .to_string()
+    }
+
+    fn st_exempt(state: &std::path::Path, dirs: &[&std::path::Path]) -> Settings {
+        Settings {
+            exempt: dirs.iter().map(|d| std::fs::canonicalize(d).unwrap()).collect(),
+            ..st_log(state)
+        }
+    }
+
+    /// A labelled file copied into `fixtures/` and into a sibling `fixtures2/` (must not match the prefix).
+    fn exempt_dirs(tag: &str) -> (std::path::PathBuf, std::path::PathBuf, std::path::PathBuf) {
+        let d = data_dir(tag);
+        for sub in ["fixtures", "fixtures2"] {
+            std::fs::create_dir_all(d.join(sub)).unwrap();
+            std::fs::copy(d.join("cases.csv"), d.join(sub).join("cases.csv")).unwrap();
+        }
+        let state = d.join("state-exempt");
+        let _ = std::fs::remove_dir_all(&state);
+        (d.clone(), d.join("fixtures"), state)
+    }
+
+    #[test]
+    fn exempt_read_passes_is_logged_and_not_tainted() {
+        let (d, fx, state) = exempt_dirs("ex1");
+        let f = fx.join("cases.csv");
+        assert!(run_ok(&read_ev(&f, "sx"), st_exempt(&state, &[&fx])).is_none());
+        let (raw, recs) = log_of(&state);
+        assert_value_free(&raw);
+        assert_eq!(recs.len(), 1);
+        assert_eq!(recs[0]["reason"], "exempt");
+        assert!(!recs[0]["hits"].as_array().unwrap().is_empty());
+        assert!(!Taint::open(Some(&state), Some("sx")).contains(&f));
+        // the same content outside the listed dir, or in a sibling that shares the prefix string, is withheld
+        assert!(run_ok(&read_ev(&d.join("cases.csv"), "sx"), st_exempt(&state, &[&fx])).is_some());
+        assert!(
+            run_ok(
+                &read_ev(&d.join("fixtures2/cases.csv"), "sx"),
+                st_exempt(&state, &[&fx])
+            )
+            .is_some()
+        );
+    }
+
+    #[test]
+    fn exempt_is_read_only_and_still_fails_closed() {
+        let (_, fx, state) = exempt_dirs("ex2");
+        // Bash: which files the output came from is a best guess, so no exemption
+        let rows = std::fs::read_to_string(fx.join("cases.csv")).unwrap();
+        let ev = bash_cmd("cat fixtures/cases.csv", fx.parent().unwrap(), &rows);
+        assert!(run_ok(&ev, st_exempt(&state, &[&fx])).is_some());
+        let s = Settings {
+            deadline: Duration::ZERO,
+            ..st_exempt(&state, &[&fx])
+        };
+        assert!(run_ok(&read_ev(&fx.join("cases.csv"), "sz"), s).is_some());
+    }
+
+    #[test]
+    fn exempt_list_parsing() {
+        let d = std::env::temp_dir().join(format!("phi-hook-exempt-cfg-{}", std::process::id()));
+        std::fs::create_dir_all(d.join("fx")).unwrap();
+        let cfg = d.join("config.toml");
+        let home = d.to_str().unwrap();
+        assert_eq!(load_exempt(&cfg, Some(home)), Ok(vec![]), "no file = no exemptions");
+        std::fs::write(&cfg, "exempt = [\"~/fx\", \"/nonexistent-phi-hook-dir\"]\n").unwrap();
+        let got = load_exempt(&cfg, Some(home)).unwrap();
+        assert_eq!(got[0], std::fs::canonicalize(d.join("fx")).unwrap());
+        assert_eq!(got[1], std::path::PathBuf::from("/nonexistent-phi-hook-dir"));
+        std::fs::write(&cfg, "exempt = [\"fx\"]\n").unwrap();
+        assert!(load_exempt(&cfg, Some(home)).is_err(), "relative paths are refused");
+        std::fs::write(&cfg, "exempt = \"~/fx\"\n").unwrap();
+        assert!(load_exempt(&cfg, Some(home)).is_err());
+        std::fs::write(&cfg, "exempt = [\"/\"]\n").unwrap();
+        assert!(
+            load_exempt(&cfg, Some(home)).is_err(),
+            "the root would exempt everything"
+        );
     }
 }
