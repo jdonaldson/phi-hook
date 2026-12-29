@@ -1,0 +1,29 @@
+# Synthetic PHI-looking test strings, kept out of src/ so phi-hook's own sources can be read through the hook.
+# Every value is invented. Keys are neutral words on purpose: a key that named a label would trip the hook as well.
+# Loaded by src/fixtures.rs (`fx`, `fx_list`). Exempt this directory, not src/, in your user-level config.
+
+# values that must never appear in hook output
+secrets = ["1234567", "AB12345", "01/02/1990", "123-45-6789"]
+
+# a labelled CSV header (its data rows carry values only, no labels)
+table_header = "mrn,patient_name,dob,procedure"
+table_header_short = "mrn,patient_name,dob"
+table_header_column = "patient_name"
+bom_header = "mrn,dob"
+
+# single lines that hit a rule
+id_line = "MRN: 1234567"
+id_key = "mrn"
+national_id_line = "warn: SSN 123-45-6789"
+person_line = "Patient ID: AB12345"
+birth_line = "DOB: 01/02/1990"
+name_label_line = "Patient Name, x"
+# a label keyword with no value: no hit, but it sends every line through the full rule regexes (a slow scan)
+slow_line = "Patient ID none"
+
+# rule names as the scanner reports them
+rule_id_value = "label+value:mrn"
+rule_person_value = "label+value:patient"
+rule_birth_value = "label+value:dob"
+rule_person = "label:patient"
+rule_national_id = "ssn"

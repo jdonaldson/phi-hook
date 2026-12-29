@@ -147,7 +147,7 @@ mod tests {
 
     #[test]
     fn shape_has_no_values() {
-        let v = json!({"stdout": "MRN: 1234567", "n": 3, "a": ["x", {"text": "secret"}]});
+        let v = json!({"stdout": crate::fixtures::fx("id_line"), "n": 3, "a": ["x", {"text": "secret"}]});
         let s = shape(&v, 0).to_string();
         assert!(!s.contains("1234567") && !s.contains("secret"), "{s}");
         assert!(s.contains("str_len"));

@@ -9,6 +9,8 @@
 //! Exit: 0 clean, 1 hit, 2 error.
 
 mod detlog;
+#[cfg(test)]
+mod fixtures;
 mod hook;
 mod peek;
 mod probe;

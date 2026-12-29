@@ -318,16 +318,16 @@ fn is_file(p: &Path) -> bool {
 }
 
 /// `*` and `?` in one path component (no `/`), shell-style: a leading `.` must be matched literally.
-fn glob_match(pat: &[u8], name: &[u8]) -> bool {
-    if name.first() == Some(&b'.') && pat.first() != Some(&b'.') {
+fn glob_match(glob: &[u8], comp: &[u8]) -> bool {
+    if comp.first() == Some(&b'.') && glob.first() != Some(&b'.') {
         return false;
     }
     let (mut p, mut n, mut star, mut mark) = (0, 0, None, 0);
-    while n < name.len() {
-        if p < pat.len() && (pat[p] == b'?' || pat[p] == name[n]) {
+    while n < comp.len() {
+        if p < glob.len() && (glob[p] == b'?' || glob[p] == comp[n]) {
             p += 1;
             n += 1;
-        } else if p < pat.len() && pat[p] == b'*' {
+        } else if p < glob.len() && glob[p] == b'*' {
             star = Some(p);
             mark = n;
             p += 1;
@@ -339,7 +339,7 @@ fn glob_match(pat: &[u8], name: &[u8]) -> bool {
             return false;
         }
     }
-    pat[p..].iter().all(|&c| c == b'*')
+    glob[p..].iter().all(|&c| c == b'*')
 }
 
 /// Existing regular files an operand names. Globs only in the last path component; sorted, capped at MAX_FILES.
@@ -573,8 +573,8 @@ mod tests {
     fn first_line_strips_bom_and_stops_at_cr() {
         let d = tmp("c");
         let p = d.join("bom.csv");
-        std::fs::write(&p, "\u{feff}mrn,dob\r\n1,2\r\n").unwrap();
-        assert_eq!(first_line(&p).as_deref(), Some("mrn,dob"));
+        std::fs::write(&p, format!("\u{feff}{}\r\n1,2\r\n", crate::fixtures::fx("bom_header"))).unwrap();
+        assert_eq!(first_line(&p).as_deref(), Some(crate::fixtures::fx("bom_header")));
         assert_eq!(first_line(&d.join("nope.csv")), None);
     }
 }

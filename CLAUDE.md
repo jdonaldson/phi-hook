@@ -11,6 +11,10 @@ prototype (phi-guard); rewritten ground-up in Rust from 2026-12-05. Design + roa
   or anything from an employer's systems. Org-specific markers belong in a user's `.phi-hook.toml`, never in the repo.
   Sweep before every commit (gitleaks + a grep for work-derived terms).
 - **Never echo matched text** in any output path (CLI, hook, errors, tests).
+- **PHI-looking test strings live in `tests/fixtures/synthetic-phi.toml`** (read with `fixtures::fx`), never inline in
+  `src/`. Expected rule names too: a rule name trips the hook. Only `src/lib.rs` (the rule tables) may hit;
+  `sources_other_than_the_rule_tables_pass_the_hook` enforces it. Identifiers can trip label rules too (a short
+  variable name that is also a label abbreviation, next to a word like "first"): rename them.
 - **No incident narrative.** Explain the general risk (agents peeking at data), not any specific event.
 - **Rust == Python reference.** `py/phi_ref` is the oracle. Any rule change lands in both; `make diff` must report 0
   mismatches. `\w \W \b \B` are rewritten to Python's word definition (`py_word_compat`); keep it.

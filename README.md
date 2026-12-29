@@ -141,11 +141,15 @@ account = "account[_ ]?(?:number|no)"                       # extra label famili
 ### Exempt directories (synthetic test data)
 
 A tool's own test fixtures look like PHI on purpose, so an agent working on them gets them withheld. List those
-directories in your **user-level** config (`$PHI_HOOK_CONFIG` or `~/.config/phi-hook/config.toml`):
+directories (or single files) in your **user-level** config (`$PHI_HOOK_CONFIG` or `~/.config/phi-hook/config.toml`):
 
 ```toml
 exempt = ["~/src/my-tool/tests/fixtures"]   # absolute paths; ~/ is expanded
 ```
+
+For working on phi-hook itself: its PHI-looking test strings all live in `tests/fixtures/synthetic-phi.toml`, and
+`src/lib.rs` (the rule tables) is the only source file that hits. A test keeps it that way. So
+`exempt = ["~/src/phi-hook/tests/fixtures", "~/src/phi-hook/src/lib.rs"]` is enough.
 
 - **Read only.** A Read page of a file under a listed directory is let through even on a hit. Bash output is still
   scanned: which files a command's output came from is a best guess, and an exempt file printed next to anything else

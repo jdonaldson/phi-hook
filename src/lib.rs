@@ -12,6 +12,9 @@ use fancy_regex::Regex as FRegex;
 use regex::Regex;
 use std::collections::BTreeMap;
 
+#[cfg(test)]
+mod fixtures;
+
 // whitespace that is NOT a line break (\s minus \n \v \f \r \x1c-\x1e \x85 U+2028 U+2029)
 const HS: &str = r"\t\x1f \xa0\x{1680}\x{2000}-\x{200a}\x{202f}\x{205f}\x{3000}";
 const B: &str = r"(?<![A-Za-z0-9])"; // left boundary that also works before "_" / "#"
@@ -627,6 +630,7 @@ pub fn split_lines(text: &str) -> Vec<(usize, usize)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fixtures::fx;
 
     fn sc() -> Scanner {
         Scanner::new(&Config::default()).unwrap()
@@ -657,9 +661,10 @@ mod tests {
 
     #[test]
     fn label_value_and_lines() {
-        let r = sc().scan("ok\nMRN: 1234567\nok\nPatient Name, x\n", Severity::Medium, 20, None);
-        assert_eq!(r.hits["label+value:mrn"].lines, vec![2]);
-        assert_eq!(r.hits["label:patient"].lines, vec![4]);
+        let text = format!("ok\n{}\nok\n{}\n", fx("id_line"), fx("name_label_line"));
+        let r = sc().scan(&text, Severity::Medium, 20, None);
+        assert_eq!(r.hits[fx("rule_id_value")].lines, vec![2]);
+        assert_eq!(r.hits[fx("rule_person")].lines, vec![4]);
     }
 
     #[test]
@@ -677,9 +682,32 @@ mod tests {
 
     #[test]
     fn stop_after_stops() {
-        let t = "MRN: 1234567\n".repeat(100);
+        let t = format!("{}\n", fx("id_line")).repeat(100);
         let r = sc().scan(&t, Severity::Medium, 20, Some(5));
         assert_eq!(r.lines_confirmed, 5);
         assert!(r.truncated);
+    }
+
+    /// PHI-looking test strings belong in tests/fixtures/synthetic-phi.toml (src/fixtures.rs), so the sources can be
+    /// read through the hook. lib.rs holds the rule tables themselves and is the one file allowed to hit.
+    #[test]
+    fn sources_other_than_the_rule_tables_pass_the_hook() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut checked = 0;
+        for e in std::fs::read_dir(&dir).unwrap().flatten() {
+            let p = e.path();
+            if p.extension().is_none_or(|x| x != "rs") || p.file_name().is_some_and(|n| n == "lib.rs") {
+                continue;
+            }
+            let r = sc().scan(&std::fs::read_to_string(&p).unwrap(), Severity::Medium, 5, None);
+            let lines: Vec<usize> = r.hits.values().flat_map(|h| h.lines.clone()).collect();
+            assert!(
+                lines.is_empty(),
+                "{} lines {lines:?}: move the string into tests/fixtures",
+                p.display()
+            );
+            checked += 1;
+        }
+        assert!(checked >= 5, "found only {checked} source files");
     }
 }
