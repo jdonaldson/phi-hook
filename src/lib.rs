@@ -120,6 +120,19 @@ fn builtin_labels() -> Vec<(&'static str, String, &'static [&'static str])> {
 
 const AGE_KEYWORDS: &[&str] = &["age", "yo", "y/o", "year"];
 
+/// The user's home directory: $HOME, else %USERPROFILE% (Windows sets HOME only inside Git Bash and similar
+/// shells, and a hook is not always started from one). Empty counts as unset.
+pub fn home_dir() -> Option<std::path::PathBuf> {
+    home_from(|k| std::env::var_os(k))
+}
+
+fn home_from(get: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<std::path::PathBuf> {
+    ["HOME", "USERPROFILE"]
+        .iter()
+        .find_map(|k| get(k).filter(|v| !v.is_empty()))
+        .map(std::path::PathBuf::from)
+}
+
 /// Org-specific settings, kept out of the repo: extra markers (regexes) and extra/overriding label families.
 #[derive(Default, Clone, Debug)]
 pub struct Config {
@@ -162,8 +175,8 @@ impl Config {
         if let Ok(d) = std::env::var("CLAUDE_PROJECT_DIR") {
             cands.push(std::path::Path::new(&d).join(".phi-hook.toml"));
         }
-        if let Ok(h) = std::env::var("HOME") {
-            cands.push(std::path::Path::new(&h).join(".config/phi-hook/config.toml"));
+        if let Some(h) = home_dir() {
+            cands.push(h.join(".config").join("phi-hook").join("config.toml"));
         }
         for c in cands {
             if c.is_file() {
@@ -709,5 +722,28 @@ mod tests {
             checked += 1;
         }
         assert!(checked >= 5, "found only {checked} source files");
+    }
+
+    #[test]
+    fn home_falls_back_to_userprofile() {
+        let env = |pairs: &'static [(&'static str, &'static str)]| {
+            move |k: &str| {
+                pairs
+                    .iter()
+                    .find(|(n, _)| *n == k)
+                    .map(|(_, v)| std::ffi::OsString::from(*v))
+            }
+        };
+        let p = std::path::PathBuf::from;
+        assert_eq!(
+            home_from(env(&[("HOME", "/h"), ("USERPROFILE", "C:\\u")])),
+            Some(p("/h"))
+        );
+        assert_eq!(home_from(env(&[("USERPROFILE", "C:\\u")])), Some(p("C:\\u")));
+        assert_eq!(
+            home_from(env(&[("HOME", ""), ("USERPROFILE", "C:\\u")])),
+            Some(p("C:\\u"))
+        );
+        assert_eq!(home_from(env(&[])), None);
     }
 }

@@ -101,7 +101,7 @@ impl Settings {
             .and_then(|s| s.parse().ok())
             .map(Duration::from_millis)
             .unwrap_or(Duration::from_secs(20));
-        let home = std::env::var("HOME").ok();
+        let home = phi_hook::home_dir();
         let mut config = Config::discover(None);
         let exempt = match user_config_path(home.as_deref()) {
             Some(p) => load_exempt(&p, home.as_deref()).unwrap_or_else(|e| {
@@ -124,16 +124,17 @@ impl Settings {
 
 /// The user-level config: $PHI_HOOK_CONFIG, else ~/.config/phi-hook/config.toml. Never the project's .phi-hook.toml:
 /// that file sits in the agent's working tree, and an agent whose output was withheld must not be able to exempt it.
-fn user_config_path(home: Option<&str>) -> Option<PathBuf> {
+fn user_config_path(home: Option<&Path>) -> Option<PathBuf> {
     std::env::var_os("PHI_HOOK_CONFIG")
         .filter(|p| !p.is_empty())
         .map(PathBuf::from)
-        .or_else(|| home.map(|h| Path::new(h).join(".config/phi-hook/config.toml")))
+        .or_else(|| home.map(|h| h.join(".config").join("phi-hook").join("config.toml")))
 }
 
-/// `exempt = ["~/src/my-tool/tests/fixtures", ...]`: absolute directories (`~/` expanded), canonicalised when they
-/// exist. A Read page of a file under one passes even on a hit, and is logged as `exempt`. No file = no exemptions.
-fn load_exempt(path: &Path, home: Option<&str>) -> Result<Vec<PathBuf>, String> {
+/// `exempt = ["~/src/my-tool/tests/fixtures", ...]`: absolute directories or files (`~/` or `~\` expanded),
+/// canonicalised when they exist. A Read page of a file under one passes even on a hit, and is logged as `exempt`.
+/// No file = no exemptions.
+fn load_exempt(path: &Path, home: Option<&Path>) -> Result<Vec<PathBuf>, String> {
     let Ok(src) = std::fs::read_to_string(path) else {
         return Ok(vec![]);
     };
@@ -145,8 +146,8 @@ fn load_exempt(path: &Path, home: Option<&str>) -> Result<Vec<PathBuf>, String> 
     let mut out = Vec::new();
     for x in arr {
         let s = x.as_str().ok_or("exempt entries must be strings")?;
-        let p = match (s.strip_prefix("~/"), home) {
-            (Some(rest), Some(h)) => Path::new(h).join(rest),
+        let p = match (s.strip_prefix("~/").or_else(|| s.strip_prefix("~\\")), home) {
+            (Some(rest), Some(h)) => h.join(rest),
             _ => PathBuf::from(s),
         };
         if !p.is_absolute() {
@@ -169,15 +170,16 @@ fn is_exempt(f: &Path, exempt: &[PathBuf]) -> bool {
     std::fs::canonicalize(f).is_ok_and(|canon| exempt.iter().any(|d| canon.starts_with(d)))
 }
 
-/// PHI_HOOK_STATE_DIR (empty = taint off), else $XDG_CACHE_HOME/phi-hook, else ~/.cache/phi-hook.
+/// PHI_HOOK_STATE_DIR (empty = taint off), else $XDG_CACHE_HOME/phi-hook, else (Windows) %LOCALAPPDATA%\phi-hook,
+/// else ~/.cache/phi-hook.
 pub(crate) fn state_dir_from_env() -> Option<PathBuf> {
+    let var = |k: &str| std::env::var_os(k).filter(|d| !d.is_empty()).map(PathBuf::from);
     match std::env::var_os("PHI_HOOK_STATE_DIR") {
         Some(d) if d.is_empty() => None,
         Some(d) => Some(PathBuf::from(d)),
-        None => std::env::var_os("XDG_CACHE_HOME")
-            .filter(|d| !d.is_empty())
-            .map(PathBuf::from)
-            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))
+        None => var("XDG_CACHE_HOME")
+            .or_else(|| if cfg!(windows) { var("LOCALAPPDATA") } else { None })
+            .or_else(|| phi_hook::home_dir().map(|h| h.join(".cache")))
             .map(|d| d.join("phi-hook")),
     }
 }
@@ -326,7 +328,7 @@ fn paths_of(kind: Kind, resp: &Value, input: &Value, cwd: Option<&str>) -> Paths
             let Some(cmd) = input.get("command").and_then(Value::as_str) else {
                 return Paths::default();
             };
-            let home = std::env::var_os("HOME").map(PathBuf::from);
+            let home = phi_hook::home_dir();
             let f = crate::peek::flow(cmd, cwd.map(Path::new), home.as_deref());
             let printed = match resp {
                 Value::String(s) => !s.trim().is_empty(),
@@ -1262,7 +1264,7 @@ mod tests {
         let d = std::env::temp_dir().join(format!("phi-hook-exempt-cfg-{}", std::process::id()));
         std::fs::create_dir_all(d.join("fx")).unwrap();
         let cfg = d.join("config.toml");
-        let home = d.to_str().unwrap();
+        let home = d.as_path();
         assert_eq!(load_exempt(&cfg, Some(home)), Ok(vec![]), "no file = no exemptions");
         std::fs::write(&cfg, "exempt = [\"~/fx\", \"/nonexistent-phi-hook-dir\"]\n").unwrap();
         let got = load_exempt(&cfg, Some(home)).unwrap();
