@@ -1,4 +1,5 @@
-# phi-hook CI: Rust tests + Python reference tests + Rust/Python parity diff on Linux and macOS, lint, secret scan.
+# phi-hook CI: Rust tests + Python reference tests + Rust/Python parity diff on Linux and macOS, Rust tests on Windows,
+# lint, secret scan.
 # Third-party actions are pinned to commit SHAs (tag in the trailing comment); this is a security tool.
 name: ci
 
@@ -33,6 +34,23 @@ jobs:
           python-version: "3.12"
       # make test = cargo test + Python reference tests + `make diff` (Rust vs reference, must be 0 mismatches)
       - run: make test CARGO_HOME="$HOME/.cargo"
+
+  # Rust tests only: the Python reference and the parity diff are platform-neutral and run above. Bash (Git Bash on
+  # the runner) because Claude Code runs Bash tool commands through Git Bash on Windows, and the tests shell out to sh.
+  test-windows:
+    name: test (windows-latest, Rust)
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca  # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@f13886b937689c021905a6b90929199931d60db1  # v2.8.1
+      - run: cargo test
+      - run: cargo build --release
 
   lint:
     runs-on: ubuntu-latest

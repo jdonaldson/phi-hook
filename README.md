@@ -55,6 +55,11 @@ git clone https://github.com/jdonaldson/phi-hook
 cargo build --release --manifest-path phi-hook/Cargo.toml     # binary: phi-hook/target/release/phi-hook
 ```
 
+**Windows**: the same build gives `phi-hook.exe`. CI runs the Rust tests on Windows, but it has had little use in a
+real Windows Claude Code session yet; please report what breaks. There, path taint and the detection log live in
+`%LOCALAPPDATA%\phi-hook`, and the user-level config is `%USERPROFILE%\.config\phi-hook\config.toml`. Give the hook
+command with forward slashes: `"C:/Users/you/phi-hook/target/release/phi-hook.exe hook"`.
+
 ### Claude Code hook
 
 Add to `~/.claude/settings.json`, or to a project's `.claude/settings.json`:
@@ -79,7 +84,7 @@ Add to `~/.claude/settings.json`, or to a project's `.claude/settings.json`:
 |---|---|
 | `PHI_HOOK_MIN_SEVERITY` | lowest severity that withholds: `low`, `medium` (default) or `high` |
 | `PHI_HOOK_DEADLINE_MS` | withhold if a scan takes longer than this (default 20000) |
-| `PHI_HOOK_STATE_DIR` | where path taint and the detection log keep state (default `$XDG_CACHE_HOME/phi-hook`, else `~/.cache/phi-hook`; empty turns both off) |
+| `PHI_HOOK_STATE_DIR` | where path taint and the detection log keep state (default `$XDG_CACHE_HOME/phi-hook`, else `%LOCALAPPDATA%\phi-hook` on Windows, else `~/.cache/phi-hook`; empty turns both off) |
 | `PHI_HOOK_LOG_ARGS` | `1` = the detection log also keeps the tool's input arguments (off by default) |
 | `PHI_HOOK_CONFIG` | config file to use |
 

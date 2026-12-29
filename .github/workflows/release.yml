@@ -1,0 +1,59 @@
+# phi-hook release: on a `v*` tag, build the binary for Windows, macOS and Linux and attach it to a GitHub release.
+# Third-party actions are pinned to commit SHAs (tag in the trailing comment); uploads use the runner's `gh` CLI, so no
+# release action is trusted with the write token. Each archive gets a .sha256 next to it.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  create:
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --title "$GITHUB_REF_NAME" --notes "Prebuilt binaries; checksums in the .sha256 files."
+
+  build:
+    needs: create
+    name: build (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: windows-latest, target: x86_64-pc-windows-msvc, exe: phi-hook.exe}
+          - {os: macos-latest, target: aarch64-apple-darwin, exe: phi-hook}
+          - {os: ubuntu-latest, target: x86_64-unknown-linux-gnu, exe: phi-hook}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca  # stable
+        with:
+          toolchain: stable
+          targets: ${{ matrix.target }}
+      - run: cargo test
+      - run: cargo build --release --target ${{ matrix.target }}
+      - name: package and upload
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          name="phi-hook-${GITHUB_REF_NAME}-${{ matrix.target }}"
+          mkdir "$name"
+          cp "target/${{ matrix.target }}/release/${{ matrix.exe }}" README.md LICENSE "$name/"
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            7z a "$name.zip" "$name" >/dev/null
+            file="$name.zip"
+            sha256sum "$file" > "$file.sha256"
+          else
+            tar -czf "$name.tar.gz" "$name"
+            file="$name.tar.gz"
+            shasum -a 256 "$file" > "$file.sha256"
+          fi
+          gh release upload "$GITHUB_REF_NAME" "$file" "$file.sha256" --repo "$GITHUB_REPOSITORY" --clobber
